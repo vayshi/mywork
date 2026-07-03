@@ -1,0 +1,10 @@
+node_modules/
+dist/
+src-tauri/target/
+Personal OS.exe
+Personal OS.exe.WebView2/
+*.log
+*.old
+.DS_Store
+src-tauri/gen/
+.cargo/config.toml

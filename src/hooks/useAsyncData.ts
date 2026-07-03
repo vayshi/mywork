@@ -1,0 +1,70 @@
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { useNotify } from './useNotify';
+
+interface AsyncState<T> {
+  data: T;
+  loading: boolean;
+  error: string | null;
+}
+
+/**
+ * Generic async data hook — replaces the repetitive
+ * useState + useEffect + try/catch { /* ignore *‍/ } pattern
+ * that appears in 7 modules.
+ *
+ * @param fetcher  async function returning data
+ * @param deps     dependency array (like useEffect deps)
+ * @param showError whether to call useNotify() on errors
+ */
+export function useAsyncData<T>(
+  fetcher: () => Promise<T>,
+  deps: any[] = [],
+  showError = false,
+) {
+  const [state, setState] = useState<AsyncState<T>>({
+    data: null as unknown as T,
+    loading: true,
+    error: null,
+  });
+  const cancelledRef = useRef(false);
+  const { notify } = useNotify();
+
+  const execute = useCallback(async () => {
+    cancelledRef.current = false;
+    setState((s) => ({ ...s, loading: true, error: null }));
+    try {
+      const result = await fetcher();
+      if (!cancelledRef.current) {
+        setState({ data: result, loading: false, error: null });
+      }
+    } catch (e) {
+      if (!cancelledRef.current) {
+        const msg = String(e);
+        setState((s) => ({ ...s, loading: false, error: msg }));
+        if (showError) notify(msg);
+      }
+    }
+  }, deps); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    cancelledRef.current = false;
+    execute();
+    return () => {
+      cancelledRef.current = true;
+    };
+  }, [execute]);
+
+  return {
+    ...state,
+    reload: execute,
+    /** Direct setter for optimistic updates after CUD operations */
+    setData: useCallback(
+      (updater: T | ((prev: T) => T)) =>
+        setState((s) => ({
+          ...s,
+          data: typeof updater === 'function' ? (updater as any)(s.data) : updater,
+        })),
+      [],
+    ),
+  };
+}

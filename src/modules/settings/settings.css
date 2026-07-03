@@ -1,0 +1,148 @@
+/* ── Settings Container ───────────────────────────────── */
+.settings-container {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.settings-page-title {
+  font-family: var(--font-display);
+  font-size: 18px;
+  margin-bottom: 24px;
+}
+
+/* ── Groups ───────────────────────────────────────────── */
+.settings-group {
+  margin-bottom: 32px;
+}
+
+.settings-group-title {
+  font-weight: 600;
+  margin-bottom: 16px;
+  font-family: var(--font-display);
+  font-size: 15px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
+}
+
+.settings-hint {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 16px;
+  line-height: 1.5;
+}
+
+/* ── Form ─────────────────────────────────────────────── */
+.form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.form-row label {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.form-row input {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.form-row input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+/* ── CLI Row ──────────────────────────────────────────── */
+.cli-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cli-path {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+}
+
+/* ── Git Panel ────────────────────────────────────────── */
+.git-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+}
+
+.git-info-grid {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 12px;
+}
+
+.git-info-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.git-label {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+
+.git-value {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.git-last-commit {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.git-commit-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.git-result {
+  margin-top: 8px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  white-space: pre-wrap;
+  max-height: 80px;
+  overflow-y: auto;
+  padding: 8px;
+  background: var(--bg);
+  border-radius: var(--radius);
+}
+
+/* ── Save Row ─────────────────────────────────────────── */
+.settings-save-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.save-msg {
+  font-size: 13px;
+  color: var(--success);
+  font-family: var(--font-mono);
+}

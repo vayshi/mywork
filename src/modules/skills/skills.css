@@ -1,0 +1,133 @@
+/* ── Module Title ──────────────────────────────────────── */
+.module-title {
+  font-family: var(--font-display);
+  font-size: 18px;
+}
+
+/* ── Clone Row ────────────────────────────────────────── */
+.clone-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+  align-items: center;
+}
+
+.clone-error {
+  font-size: 12px;
+  color: oklch(60% 0.15 30);
+  margin-bottom: 12px;
+  font-family: var(--font-mono);
+}
+
+/* ── Card Grid ────────────────────────────────────────── */
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.skill-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.skill-card:hover {
+  border-color: var(--fg);
+  box-shadow: 0 4px 12px var(--fg-soft);
+}
+
+.skill-title {
+  font-size: 16px;
+  font-weight: 600;
+  font-family: var(--font-display);
+}
+
+.skill-excerpt {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.6;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.card-tags {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.card-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+/* ── Edit Modal ───────────────────────────────────────── */
+.edit-overlay {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in oklch, var(--fg) 30%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+}
+
+.edit-modal {
+  width: 700px;
+  max-width: 90vw;
+  max-height: 80vh;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.edit-modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.edit-modal-header h3 {
+  font-family: var(--font-display);
+  font-size: 16px;
+}
+
+.edit-modal-header div {
+  display: flex;
+  gap: 8px;
+}
+
+.edit-textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 400px;
+  border: none;
+  padding: 24px 32px;
+  resize: none;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.6;
+  background: transparent;
+  color: var(--fg);
+}
+
+.edit-textarea:focus {
+  outline: none;
+}

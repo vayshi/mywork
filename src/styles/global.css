@@ -1,0 +1,74 @@
+:root {
+  --bg:      oklch(97% 0.008 100);
+  --surface: oklch(100% 0 0);
+  --fg:      oklch(20% 0.022 100);
+  --muted:   oklch(55% 0.015 100);
+  --border:  oklch(88% 0.012 100);
+  --accent:  oklch(65% 0.09 130);
+  --accent-soft: color-mix(in oklch, var(--accent) 16%, transparent);
+  --success: oklch(70% 0.12 150);
+  --success-soft: color-mix(in oklch, var(--success) 16%, transparent);
+  --fg-soft:     color-mix(in oklch, var(--fg) 6%, transparent);
+  --font-display: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-body:    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono:    'SF Mono', 'JetBrains Mono', ui-monospace, monospace;
+  --radius: 8px;
+  --radius-lg: 12px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  height: 100%;
+}
+
+h1, h2, h3, h4, p { margin: 0; text-wrap: balance; }
+p { text-wrap: pretty; }
+
+button, input, textarea { font: inherit; outline: none; }
+button { cursor: pointer; border: none; background: none; color: inherit; }
+svg { display: block; flex-shrink: 0; }
+
+/* ── Scrollbar ── */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+/* ── Utilities ── */
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+.status-badge {
+  font-size: 12px;
+  font-family: var(--font-mono);
+  padding: 4px 8px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.status-badge.success {
+  background: var(--success-soft);
+  color: color-mix(in oklch, var(--success) 60%, black);
+  border: 1px solid var(--success);
+}
+
+.status-badge.warning {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
