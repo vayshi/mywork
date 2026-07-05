@@ -20,6 +20,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
   const [newPhaseTitle, setNewPhaseTitle] = useState('');
   const [newMainTitles, setNewMainTitles] = useState<Record<string, string>>({});
   const [newSubForms, setNewSubForms] = useState<Record<string, { title: string; assignee: string; start: string; due: string }>>({});
+  const [expandedPhases, setExpandedPhases] = useState<Set<string>>(new Set());
 
   const loadData = useCallback(async () => {
     try {
@@ -56,10 +57,15 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
         return { ...phase, mains: enrichedMains };
       });
       setPhases(enriched);
+
+      // Auto-expand first phase on load
+      if (enriched.length > 0 && expandedPhases.size === 0) {
+        setExpandedPhases(new Set([enriched[0].id]));
+      }
     } catch {
       // offline
     }
-  }, [projectId]);
+  }, [projectId, expandedPhases.size]);
 
   useEffect(() => {
     loadData();
@@ -125,6 +131,19 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
     } catch { /* ignore */ }
   }
 
+  // ── Toggle phase expansion ──
+  function togglePhaseExpanded(phaseId: string) {
+    setExpandedPhases((prev) => {
+      const next = new Set(prev);
+      if (next.has(phaseId)) {
+        next.delete(phaseId);
+      } else {
+        next.add(phaseId);
+      }
+      return next;
+    });
+  }
+
   // ── Progress aggregation ──
   function calcMainProgress(subs: TaskSub[]): string {
     if (subs.length === 0) return '-';
@@ -132,150 +151,289 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
     return `${done}/${subs.length}`;
   }
 
+  // Calculate phase statistics
+  function getPhaseStats(phase: TaskPhase & { mains: (TaskMain & { subs: TaskSub[] })[] }) {
+    const totalSubs = phase.mains.reduce((acc, m) => acc + m.subs.length, 0);
+    const completedSubs = phase.mains.reduce((acc, m) => acc + m.subs.filter(s => s.completed).length, 0);
+    return { total: totalSubs, completed: completedSubs };
+  }
+
   return (
     <div className="view-section active">
       {/* Header */}
-      <div className="project-detail-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <button className="back-btn" onClick={onBack}>
+      <div className="detail-header">
+        <div className="detail-header-left">
+          <button className="back-btn" onClick={onBack} title="返回项目列表">
             <IconBack />
           </button>
-          <h2 className="detail-title">项目详情</h2>
-        </div>
-        <div style={{ width: 150 }}>
-          <div className="num" style={{ fontSize: 12, fontFamily: 'var(--font-mono)', display: 'flex', justifyContent: 'space-between' }}>
-            <span>总进度</span>
-            <span>{progress.toFixed(0)}%</span>
+          <div className="detail-header-info">
+            <h2 className="detail-title">项目详情</h2>
+            <p className="detail-subtitle">管理项目的阶段、任务和进度</p>
           </div>
-          <ProgressBar value={progress} height={8} />
+        </div>
+
+        {/* Progress Panel */}
+        <div className="detail-progress-panel">
+          <div className="progress-stat">
+            <span className="stat-label">总进度</span>
+            <span className="stat-value">{progress.toFixed(0)}%</span>
+          </div>
+          <ProgressBar value={progress} height={6} />
         </div>
       </div>
 
-      {/* Add Phase */}
-      <div className="inline-add-row">
-        <input
-          className="inline-input"
-          placeholder="新建阶段（如：1 - 项目启用）"
-          value={newPhaseTitle}
-          onChange={(e) => setNewPhaseTitle(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && handleAddPhase()}
-        />
-        <button className="btn btn-primary btn-sm" onClick={handleAddPhase}>+ 添加阶段</button>
-      </div>
-
-      {/* Task Tree */}
-      <div className="task-tree">
-        {phases.map((phase) => (
-          <div key={phase.id} className="task-phase">
-            <div className="phase-header">
-              <span className="phase-title">{phase.title}</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <span className="phase-progress">
-                  {phase.mains.reduce((acc, m) => acc + m.subs.filter(s => s.completed).length, 0)}/
-                  {phase.mains.reduce((acc, m) => acc + m.subs.length, 0)}
-                </span>
-                <button className="btn-icon" onClick={() => handleDeletePhase(phase.id)} title="删除阶段">✕</button>
-              </div>
+      {/* Main Content */}
+      <div className="detail-content">
+        {/* Left: Task Tree */}
+        <div className="detail-main">
+          {/* Add Phase Section */}
+          <div className="add-phase-section">
+            <h3 className="section-title">添加阶段</h3>
+            <div className="add-phase-form">
+              <input
+                className="form-input"
+                placeholder="输入阶段名称（如：第一阶段 - 需求分析）"
+                value={newPhaseTitle}
+                onChange={(e) => setNewPhaseTitle(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleAddPhase()}
+              />
+              <button className="btn btn-primary btn-sm" onClick={handleAddPhase}>
+                + 添加阶段
+              </button>
             </div>
+          </div>
 
-            {/* Main Tasks */}
-            {phase.mains.map((main) => (
-              <div key={main.id} className="task-main">
-                <div className="main-header">
-                  <span className="main-title">{main.title}</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span className="main-progress">{calcMainProgress(main.subs)}</span>
-                    <button className="btn-icon" onClick={() => handleDeleteMain(main.id)} title="删除主任务">✕</button>
-                  </div>
-                </div>
+          {/* Task Tree */}
+          <div className="task-tree">
+            {phases.length === 0 ? (
+              <div className="empty-phases">
+                <p>还没有阶段，请先添加一个阶段来开始管理任务</p>
+              </div>
+            ) : (
+              phases.map((phase) => {
+                const isExpanded = expandedPhases.has(phase.id);
+                const stats = getPhaseStats(phase);
+                return (
+                  <div key={phase.id} className="task-phase">
+                    {/* Phase Header */}
+                    <div className="phase-header-bar">
+                      <button
+                        className="phase-toggle"
+                        onClick={() => togglePhaseExpanded(phase.id)}
+                        title={isExpanded ? '收起' : '展开'}
+                      >
+                        <span className={`toggle-icon ${isExpanded ? 'expanded' : ''}`}>▶</span>
+                      </button>
 
-                {/* Sub Tasks */}
-                <div className="task-sub-list">
-                  {main.subs.map((sub) => (
-                    <label key={sub.id} className={`task-sub${sub.completed ? ' done' : ''}`}>
-                      <input
-                        type="checkbox"
-                        checked={sub.completed}
-                        onChange={() => handleToggleSub(sub.id)}
-                      />
-                      <div className="sub-info">
-                        <span className="sub-title">{sub.title}</span>
-                        <span className="sub-meta">
-                          <span>👤 {sub.assignee || '未指派'}</span>
-                          <span>📅 {sub.start_date || '—'} ~ {sub.due_date || '—'}</span>
+                      <div className="phase-header-info">
+                        <span className="phase-title">{phase.title}</span>
+                        <span className="phase-badge">
+                          {stats.completed}/{stats.total}
                         </span>
                       </div>
-                      <button className="btn-icon" onClick={() => handleDeleteSub(sub.id)} title="删除子任务">✕</button>
-                    </label>
-                  ))}
 
-                  {/* Add Sub Task inline */}
-                  <div className="inline-sub-form">
-                    <input
-                      className="inline-input small"
-                      placeholder="子任务标题"
-                      value={newSubForms[main.id]?.title || ''}
-                      onChange={(e) =>
-                        setNewSubForms((prev) => ({
-                          ...prev,
-                          [main.id]: { ...prev[main.id], title: e.target.value, assignee: prev[main.id]?.assignee || '', start: prev[main.id]?.start || '', due: prev[main.id]?.due || '' },
-                        }))
-                      }
-                    />
-                    <input
-                      className="inline-input small narrow"
-                      placeholder="负责人"
-                      value={newSubForms[main.id]?.assignee || ''}
-                      onChange={(e) =>
-                        setNewSubForms((prev) => ({
-                          ...prev,
-                          [main.id]: { ...prev[main.id], title: prev[main.id]?.title || '', assignee: e.target.value, start: prev[main.id]?.start || '', due: prev[main.id]?.due || '' },
-                        }))
-                      }
-                    />
-                    <input
-                      className="inline-input small narrow"
-                      placeholder="起"
-                      type="date"
-                      value={newSubForms[main.id]?.start || ''}
-                      onChange={(e) =>
-                        setNewSubForms((prev) => ({
-                          ...prev,
-                          [main.id]: { ...prev[main.id], title: prev[main.id]?.title || '', assignee: prev[main.id]?.assignee || '', start: e.target.value, due: prev[main.id]?.due || '' },
-                        }))
-                      }
-                    />
-                    <input
-                      className="inline-input small narrow"
-                      placeholder="止"
-                      type="date"
-                      value={newSubForms[main.id]?.due || ''}
-                      onChange={(e) =>
-                        setNewSubForms((prev) => ({
-                          ...prev,
-                          [main.id]: { ...prev[main.id], title: prev[main.id]?.title || '', assignee: prev[main.id]?.assignee || '', start: prev[main.id]?.start || '', due: e.target.value },
-                        }))
-                      }
-                    />
-                    <button className="btn btn-primary btn-xs" onClick={() => handleAddSub(main.id)}>添加</button>
+                      <button
+                        className="btn-icon"
+                        onClick={() => handleDeletePhase(phase.id)}
+                        title="删除阶段"
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    {/* Phase Content */}
+                    {isExpanded && (
+                      <div className="phase-content">
+                        {/* Main Tasks */}
+                        <div className="main-tasks-list">
+                          {phase.mains.length === 0 ? (
+                            <div className="empty-mains">
+                              <p>此阶段还没有主任务</p>
+                            </div>
+                          ) : (
+                            phase.mains.map((main) => (
+                              <div key={main.id} className="task-main">
+                                <div className="main-header">
+                                  <span className="main-title">{main.title}</span>
+                                  <div className="main-actions">
+                                    <span className="main-progress">{calcMainProgress(main.subs)}</span>
+                                    <button
+                                      className="btn-icon"
+                                      onClick={() => handleDeleteMain(main.id)}
+                                      title="删除主任务"
+                                    >
+                                      ✕
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* Sub Tasks */}
+                                <div className="task-sub-list">
+                                  {main.subs.length === 0 ? (
+                                    <div className="empty-subs">
+                                      <p>还没有子任务</p>
+                                    </div>
+                                  ) : (
+                                    main.subs.map((sub) => (
+                                      <label key={sub.id} className={`task-sub${sub.completed ? ' done' : ''}`}>
+                                        <input
+                                          type="checkbox"
+                                          checked={sub.completed}
+                                          onChange={() => handleToggleSub(sub.id)}
+                                        />
+                                        <div className="sub-info">
+                                          <span className="sub-title">{sub.title}</span>
+                                          <div className="sub-meta">
+                                            {sub.assignee && (
+                                              <span className="meta-item">
+                                                <span className="meta-icon">👤</span>
+                                                {sub.assignee}
+                                              </span>
+                                            )}
+                                            {(sub.start_date || sub.due_date) && (
+                                              <span className="meta-item">
+                                                <span className="meta-icon">📅</span>
+                                                {sub.start_date || '—'} ~ {sub.due_date || '—'}
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+                                        <button
+                                          className="btn-icon"
+                                          onClick={(e) => {
+                                            e.preventDefault();
+                                            handleDeleteSub(sub.id);
+                                          }}
+                                          title="删除子任务"
+                                        >
+                                          ✕
+                                        </button>
+                                      </label>
+                                    ))
+                                  )}
+
+                                  {/* Add Sub Task Form */}
+                                  <div className="add-sub-form">
+                                    <input
+                                      className="form-input small"
+                                      placeholder="子任务标题"
+                                      value={newSubForms[main.id]?.title || ''}
+                                      onChange={(e) =>
+                                        setNewSubForms((prev) => ({
+                                          ...prev,
+                                          [main.id]: { ...prev[main.id], title: e.target.value, assignee: prev[main.id]?.assignee || '', start: prev[main.id]?.start || '', due: prev[main.id]?.due || '' },
+                                        }))
+                                      }
+                                      onKeyDown={(e) => e.key === 'Enter' && handleAddSub(main.id)}
+                                    />
+                                    <input
+                                      className="form-input small narrow"
+                                      placeholder="负责人"
+                                      value={newSubForms[main.id]?.assignee || ''}
+                                      onChange={(e) =>
+                                        setNewSubForms((prev) => ({
+                                          ...prev,
+                                          [main.id]: { ...prev[main.id], title: prev[main.id]?.title || '', assignee: e.target.value, start: prev[main.id]?.start || '', due: prev[main.id]?.due || '' },
+                                        }))
+                                      }
+                                    />
+                                    <input
+                                      className="form-input small narrow"
+                                      placeholder="起"
+                                      type="date"
+                                      value={newSubForms[main.id]?.start || ''}
+                                      onChange={(e) =>
+                                        setNewSubForms((prev) => ({
+                                          ...prev,
+                                          [main.id]: { ...prev[main.id], title: prev[main.id]?.title || '', assignee: prev[main.id]?.assignee || '', start: e.target.value, due: prev[main.id]?.due || '' },
+                                        }))
+                                      }
+                                    />
+                                    <input
+                                      className="form-input small narrow"
+                                      placeholder="止"
+                                      type="date"
+                                      value={newSubForms[main.id]?.due || ''}
+                                      onChange={(e) =>
+                                        setNewSubForms((prev) => ({
+                                          ...prev,
+                                          [main.id]: { ...prev[main.id], title: prev[main.id]?.title || '', assignee: prev[main.id]?.assignee || '', start: prev[main.id]?.start || '', due: e.target.value },
+                                        }))
+                                      }
+                                    />
+                                    <button className="btn btn-primary btn-xs" onClick={() => handleAddSub(main.id)}>
+                                      添加
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            ))
+                          )}
+
+                          {/* Add Main Task Form */}
+                          <div className="add-main-form">
+                            <input
+                              className="form-input"
+                              placeholder="+ 新建主任务..."
+                              value={newMainTitles[phase.id] || ''}
+                              onChange={(e) => setNewMainTitles((prev) => ({ ...prev, [phase.id]: e.target.value }))}
+                              onKeyDown={(e) => e.key === 'Enter' && handleAddMain(phase.id)}
+                            />
+                            <button className="btn btn-secondary btn-sm" onClick={() => handleAddMain(phase.id)}>
+                              添加
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </div>
-              </div>
-            ))}
+                );
+              })
+            )}
+          </div>
+        </div>
 
-            {/* Add Main Task inline */}
-            <div className="inline-add-row" style={{ marginTop: 8, paddingLeft: 24 }}>
-              <input
-                className="inline-input"
-                placeholder="新建主任务..."
-                value={newMainTitles[phase.id] || ''}
-                onChange={(e) => setNewMainTitles((prev) => ({ ...prev, [phase.id]: e.target.value }))}
-                onKeyDown={(e) => e.key === 'Enter' && handleAddMain(phase.id)}
-              />
-              <button className="btn btn-secondary btn-sm" onClick={() => handleAddMain(phase.id)}>+ 添加</button>
+        {/* Right: Sidebar */}
+        <div className="detail-sidebar">
+          <div className="sidebar-panel">
+            <h4 className="sidebar-title">统计信息</h4>
+            <div className="stat-row">
+              <span className="stat-name">总阶段数</span>
+              <span className="stat-num">{phases.length}</span>
+            </div>
+            <div className="stat-row">
+              <span className="stat-name">总主任务数</span>
+              <span className="stat-num">{phases.reduce((acc, p) => acc + p.mains.length, 0)}</span>
+            </div>
+            <div className="stat-row">
+              <span className="stat-name">总子任务数</span>
+              <span className="stat-num">{phases.reduce((acc, p) => acc + p.mains.reduce((m, main) => m + main.subs.length, 0), 0)}</span>
+            </div>
+            <div className="stat-row">
+              <span className="stat-name">已完成</span>
+              <span className="stat-num">{phases.reduce((acc, p) => acc + p.mains.reduce((m, main) => m + main.subs.filter(s => s.completed).length, 0), 0)}</span>
             </div>
           </div>
-        ))}
+
+          <div className="sidebar-panel">
+            <h4 className="sidebar-title">阶段进度</h4>
+            <div className="phase-progress-list">
+              {phases.map((phase) => {
+                const stats = getPhaseStats(phase);
+                const phasePercent = stats.total === 0 ? 0 : (stats.completed / stats.total) * 100;
+                return (
+                  <div key={phase.id} className="phase-progress-item">
+                    <div className="phase-progress-header">
+                      <span className="phase-name">{phase.title}</span>
+                      <span className="phase-percent">{phasePercent.toFixed(0)}%</span>
+                    </div>
+                    <ProgressBar value={phasePercent} height={4} />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -10,7 +10,7 @@ interface ProjectListProps {
   onConsumedCreate?: () => void;
 }
 
-const EMPTY_FORM = { title: '', description: '', owner: '', due_date: '' };
+const EMPTY_FORM = { title: '', description: '', owner: '', due_date: '', tags: '' };
 
 export default function ProjectList({ onSelectProject, startCreating, onConsumedCreate }: ProjectListProps) {
   const { data: projects, loading, reload } = useAsyncData<Project[]>(
@@ -53,7 +53,7 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
       );
       setForm(EMPTY_FORM);
       setShowForm(false);
-      await reload();;
+      await reload();
     } catch (e) {
       setError(`创建失败: ${e}`);
     }
@@ -71,6 +71,51 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
     }
   }
 
+  // Parse tags from comma-separated string
+  function parseTags(tagStr: string): string[] {
+    return tagStr
+      .split(',')
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
+  }
+
+  // Format due date for display
+  function formatDueDate(dateStr: string): string {
+    if (!dateStr) return '待定';
+    try {
+      const date = new Date(dateStr);
+      const today = new Date();
+      const diffTime = date.getTime() - today.getTime();
+      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+      
+      if (diffDays < 0) return `已逾期 ${Math.abs(diffDays)} 天`;
+      if (diffDays === 0) return '今天截止';
+      if (diffDays === 1) return '明天截止';
+      if (diffDays <= 7) return `${diffDays} 天后截止`;
+      
+      return date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
+    } catch {
+      return dateStr;
+    }
+  }
+
+  // Determine due date status
+  function getDueDateStatus(dateStr: string): 'overdue' | 'urgent' | 'normal' | 'none' {
+    if (!dateStr) return 'none';
+    try {
+      const date = new Date(dateStr);
+      const today = new Date();
+      const diffTime = date.getTime() - today.getTime();
+      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+      
+      if (diffDays < 0) return 'overdue';
+      if (diffDays <= 3) return 'urgent';
+      return 'normal';
+    } catch {
+      return 'normal';
+    }
+  }
+
   if (loading) {
     return <div className="view-section active"><p className="placeholder-hint">加载中...</p></div>;
   }
@@ -78,97 +123,155 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
   return (
     <div className="view-section active">
       {/* Action row */}
-      <div className="inline-add-row" style={{ marginBottom: 16 }}>
-        <div style={{ flex: 1 }} />
+      <div className="project-list-header">
+        <h3 className="project-list-title">项目列表</h3>
         <button className="btn btn-primary btn-sm" onClick={openCreate}>+ 新建项目</button>
       </div>
 
-      {error && <p className="placeholder-hint" style={{ color: 'var(--danger, #e5484d)' }}>{error}</p>}
+      {error && <div className="error-banner">{error}</div>}
 
       {/* Create form */}
       {showForm && (
-        <div className="project-create-form" style={{
-          border: '1px solid var(--border, #e5e5e5)',
-          borderRadius: 10,
-          padding: 16,
-          marginBottom: 16,
-          background: 'var(--bg-soft, rgba(0,0,0,0.02))',
-          display: 'grid',
-          gap: 10,
-        }}>
-          <input
-            className="inline-input"
-            placeholder="项目标题 *"
-            value={form.title}
-            onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
-            onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
-            autoFocus
-          />
-          <input
-            className="inline-input"
-            placeholder="描述（可选）"
-            value={form.description}
-            onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-          />
-          <div style={{ display: 'flex', gap: 10 }}>
+        <div className="project-create-form">
+          <div className="form-section">
+            <label className="form-label">项目标题 *</label>
             <input
-              className="inline-input"
-              style={{ flex: 1 }}
-              placeholder="负责人"
-              value={form.owner}
-              onChange={(e) => setForm((f) => ({ ...f, owner: e.target.value }))}
-            />
-            <input
-              className="inline-input"
-              style={{ flex: 1 }}
-              type="date"
-              placeholder="截止日期"
-              value={form.due_date}
-              onChange={(e) => setForm((f) => ({ ...f, due_date: e.target.value }))}
+              className="form-input"
+              placeholder="输入项目标题"
+              value={form.title}
+              onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
+              onKeyDown={(e) => e.key === 'Enter' && handleCreate()}
+              autoFocus
             />
           </div>
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-            <button className="btn btn-primary btn-sm" onClick={handleCreate} disabled={saving}>
-              {saving ? '创建中...' : '创建'}
+
+          <div className="form-section">
+            <label className="form-label">描述（可选）</label>
+            <input
+              className="form-input"
+              placeholder="项目描述或目标"
+              value={form.description}
+              onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+            />
+          </div>
+
+          <div className="form-row">
+            <div className="form-section">
+              <label className="form-label">负责人</label>
+              <input
+                className="form-input"
+                placeholder="项目负责人"
+                value={form.owner}
+                onChange={(e) => setForm((f) => ({ ...f, owner: e.target.value }))}
+              />
+            </div>
+            <div className="form-section">
+              <label className="form-label">截止日期</label>
+              <input
+                className="form-input"
+                type="date"
+                value={form.due_date}
+                onChange={(e) => setForm((f) => ({ ...f, due_date: e.target.value }))}
+              />
+            </div>
+          </div>
+
+          <div className="form-section">
+            <label className="form-label">标签（逗号分隔）</label>
+            <input
+              className="form-input"
+              placeholder="如：重要, 进行中, 高优先级"
+              value={form.tags}
+              onChange={(e) => setForm((f) => ({ ...f, tags: e.target.value }))}
+            />
+          </div>
+
+          <div className="form-actions">
+            <button className="btn btn-primary" onClick={handleCreate} disabled={saving}>
+              {saving ? '创建中...' : '创建项目'}
             </button>
-            <button className="btn btn-secondary btn-sm" onClick={() => { setShowForm(false); setError(''); }} disabled={saving}>
+            <button className="btn btn-secondary" onClick={() => { setShowForm(false); setError(''); }} disabled={saving}>
               取消
             </button>
           </div>
         </div>
       )}
 
+      {/* Project List */}
       <div className="project-list">
         {projects.length === 0 && !showForm && (
           <div className="empty-state">
-            <p>还没有项目，点击 "+ 新建项目" 创建第一个项目</p>
+            <div className="empty-icon">📋</div>
+            <p className="empty-title">还没有项目</p>
+            <p className="empty-desc">点击 "+ 新建项目" 创建第一个项目</p>
           </div>
         )}
+
         {projects.map((project) => (
           <div
             key={project.id}
-            className="project-item"
+            className="project-card"
             onClick={() => onSelectProject(project.id)}
           >
-            <div className="project-info">
-              <div className="project-title">{project.title}</div>
-              <div className="project-desc">{project.description}</div>
-              <div className="project-meta">
-                <span>👤 {project.owner || '本人'}</span>
-                <span>📅 {project.due_date || '待定'}</span>
-              </div>
-            </div>
-            <div className="project-progress-col">
-              <div className="num" style={{ fontSize: 13, fontWeight: 600, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>{project.progress.toFixed(0)}%</span>
+            {/* Card Header */}
+            <div className="card-header">
+              <div className="card-title-section">
+                <h4 className="card-title">{project.title}</h4>
                 <button
-                  className="btn-icon"
+                  className="card-delete-btn"
                   onClick={(e) => handleDelete(project.id, e)}
                   title="删除项目"
-                  style={{ fontSize: 12 }}
-                >✕</button>
+                >
+                  ✕
+                </button>
               </div>
-              <ProgressBar value={project.progress} />
+              {project.description && (
+                <p className="card-description">{project.description}</p>
+              )}
+            </div>
+
+            {/* Card Body */}
+            <div className="card-body">
+              {/* Progress Section */}
+              <div className="progress-section">
+                <div className="progress-header">
+                  <span className="progress-label">进度</span>
+                  <span className="progress-value">{project.progress.toFixed(0)}%</span>
+                </div>
+                <ProgressBar value={project.progress} />
+              </div>
+
+              {/* Metadata Section */}
+              <div className="metadata-section">
+                {project.owner && (
+                  <div className="metadata-item">
+                    <span className="metadata-icon">👤</span>
+                    <span className="metadata-text">{project.owner}</span>
+                  </div>
+                )}
+                {project.due_date && (
+                  <div className={`metadata-item due-date ${getDueDateStatus(project.due_date)}`}>
+                    <span className="metadata-icon">📅</span>
+                    <span className="metadata-text">{formatDueDate(project.due_date)}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Tags Section */}
+              {project.tags && (
+                <div className="tags-section">
+                  {parseTags(project.tags).map((tag, idx) => (
+                    <span key={idx} className="tag">
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Card Footer */}
+            <div className="card-footer">
+              <span className="card-action-hint">点击查看详情</span>
             </div>
           </div>
         ))}
