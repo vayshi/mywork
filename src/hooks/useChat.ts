@@ -92,9 +92,11 @@ export function useChat(): UseChatReturn {
     };
 
     streamRef.current = '';
-    const withUserAndAssistant = [...messages, userMsg, assistantMsg];
-    setMessages(withUserAndAssistant);
-    saveHistory(withUserAndAssistant);
+    setMessages((prev) => {
+      const withUserAndAssistant = [...prev, userMsg, assistantMsg];
+      saveHistory(withUserAndAssistant);
+      return withUserAndAssistant;
+    });
     setIsRunning(true);
 
     try {
@@ -120,7 +122,7 @@ export function useChat(): UseChatReturn {
       saveHistory(prev);
       return prev;
     });
-  }, [isRunning, messages]);
+  }, [isRunning]);
 
   const clearMessages = useCallback(() => {
     setMessages([]);

@@ -94,6 +94,101 @@
   width: 100%;
 }
 
+/* ── 选择工具条（部分采纳） ── */
+.plan-selbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--accent) 6%, var(--surface));
+  border: 1px solid var(--border);
+}
+.plan-selcount {
+  font-size: 13px;
+  color: var(--muted);
+}
+.plan-selcount b {
+  color: var(--accent);
+}
+.plan-selhint {
+  font-size: 12px;
+  color: var(--accent-muted);
+  margin-left: auto;
+}
+
+/* 勾选开关（纯 CSS 按钮，无组件库） */
+.sel-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.15s;
+}
+.sel-toggle:hover {
+  color: var(--accent);
+}
+.sel-box {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: transparent;
+  font-size: 12px;
+  line-height: 1;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.sel-toggle.on .sel-box {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.phase-toggle,
+.task-toggle {
+  padding: 0;
+}
+
+/* 阶段 / 任务行 */
+.phase-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.phase-title {
+  font-weight: 600;
+  cursor: pointer;
+  flex: 1;
+}
+.plan-phase.off {
+  opacity: 0.5;
+}
+.phase-tasks li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+.phase-tasks li.disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.task-title {
+  cursor: pointer;
+}
+
 /* ── 降级 / 错误 ── */
 .concierge-degrade {
   background: color-mix(in oklch, var(--accent) 8%, var(--surface));

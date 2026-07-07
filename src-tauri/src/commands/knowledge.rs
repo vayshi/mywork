@@ -76,7 +76,7 @@ pub async fn rebuild_kb_index(state: State<'_, AppState>) -> Result<usize, Strin
 /// - 主路径：FTS5 trigram 子串检索（≥3 字符效果好，含中文 3+ 字，带排名）。
 /// - 短查询回退：中文 2 字词（如「量子」「营销」）与短英文（如「AI」）不足 3 字符时
 ///   trigram 无法命中，改走 LIKE 扫描四张来源表，保证短词也能检索到。
-/// 注入防护：FTS5 查询做短语转义（去引号/反斜杠）；LIKE 模式额外转义 %/_` 通配符。
+///   注入防护：FTS5 查询做短语转义（去引号/反斜杠）；LIKE 模式额外转义 %/_` 通配符。
 pub fn search_kb_impl(
     state: &AppState,
     query: String,
@@ -85,7 +85,7 @@ pub fn search_kb_impl(
     if query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let safe = format!("\"{}\"", query.replace('"', "").replace('\\', ""));
+    let safe = format!("\"{}\"", query.replace(['"', '\\'], ""));
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     let lim = limit.unwrap_or(20);
 
@@ -123,7 +123,7 @@ pub fn search_kb_impl(
             .replace('%', "\\%")
             .replace('_', "\\_");
         let like_pat = format!("%{}%", esc);
-        let q_for_snip = query.replace('"', "").replace('\\', "");
+        let q_for_snip = query.replace(['"', '\\'], "");
 
         // projects
         let mut stmt = conn

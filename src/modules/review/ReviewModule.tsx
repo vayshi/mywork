@@ -24,10 +24,10 @@ export default function ReviewModule() {
   const [reviewRoot, setReviewRoot] = useState('');
   const [tree, setTree] = useState<FsEntry[]>([]);
   const [activeFile, setActiveFile] = useState<string | null>(null);
-  const [, setEditorState] = useState('');
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [generating, setGenerating] = useState(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { notify } = useNotify();
 
   useEffect(() => {
@@ -47,12 +47,9 @@ export default function ReviewModule() {
       } catch { text = ''; }
       if (cancelled) return;
 
-      setEditorState(text);
-
       const updateListener = EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           const newContent = update.state.doc.toString();
-          setEditorState(newContent);
           debounceSave(newContent);
         }
       });
@@ -89,23 +86,25 @@ export default function ReviewModule() {
   }
 
   const debounceSave = useCallback(
-    ((content: string) => {
-      const debounceTimer = setTimeout(async () => {
+    (content: string) => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(async () => {
         if (activeFile) {
           try { await writeTextFile(activeFile, content); } catch { notify('自动保存失败'); }
         }
       }, 1500);
-      return () => clearTimeout(debounceTimer);
-    }) as (content: string) => void,
+    },
     [activeFile],
   );
 
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
+  }, []);
+
   async function handleFileSelect(path: string) {
     setActiveFile(path);
-    try {
-      const content = await readTextFile(path);
-      setEditorState(content);
-    } catch { setEditorState(''); }
   }
 
   async function handleGenerate() {
@@ -113,8 +112,6 @@ export default function ReviewModule() {
     try {
       const path = await generateDailyReview(reviewRoot);
       setActiveFile(path);
-      const content = await readTextFile(path);
-      setEditorState(content);
       // Refresh tree
       const t = await readDirectoryTree(reviewRoot, 3).catch(() => []);
       setTree(t);

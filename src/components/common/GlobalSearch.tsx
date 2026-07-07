@@ -133,7 +133,7 @@ export default function GlobalSearch({ onClose, onNavigate }: GlobalSearchProps)
 
   return (
     <div className="global-search-overlay" onClick={onClose}>
-      <div className="global-search-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="global-search-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="全局搜索">
         <div className="global-search-input-wrapper">
           <IconSearch size={18} />
           <input

@@ -186,7 +186,7 @@ export default function OnlineDocsModule() {
                 src={activeUrl}
                 className="browser-iframe"
                 title={activeTitle}
-                sandbox="allow-scripts allow-same-origin allow-forms"
+                sandbox="allow-scripts allow-forms"
                 referrerPolicy="no-referrer"
               />
             ) : (

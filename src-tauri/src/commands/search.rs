@@ -22,16 +22,17 @@ pub fn global_search(
     query: String,
 ) -> Result<Vec<GlobalSearchHit>, String> {
     let db = state.db.lock().map_err(|e| e.to_string())?;
-    let q = format!("%{}%", query);
+    let esc = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let q = format!("%{}%", esc);
     let mut results: Vec<GlobalSearchHit> = Vec::new();
-    if let Ok(mut stmt) = db.prepare("SELECT id, title, description FROM projects WHERE title LIKE ?1 OR description LIKE ?1 LIMIT 10") {
+    if let Ok(mut stmt) = db.prepare("SELECT id, title, description FROM projects WHERE title LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\' LIMIT 10") {
         if let Ok(rows) = stmt.query_map(rusqlite::params![&q], |row| { Ok(GlobalSearchHit { id: row.get::<_,String>(0)?, title: row.get(1)?, subtitle: row.get(2)?, category: "project".into() }) }) { for row in rows.flatten() { results.push(row); } }
     }
-    if let Ok(mut stmt) = db.prepare("SELECT ts.id, ts.title, tm.title FROM task_subs ts JOIN task_mains tm ON ts.main_id = tm.id WHERE ts.title LIKE ?1 LIMIT 10") {
+    if let Ok(mut stmt) = db.prepare("SELECT ts.id, ts.title, tm.title FROM task_subs ts JOIN task_mains tm ON ts.main_id = tm.id WHERE ts.title LIKE ?1 ESCAPE '\\' LIMIT 10") {
         if let Ok(rows) = stmt.query_map(rusqlite::params![&q], |row| { Ok(GlobalSearchHit { id: row.get::<_,String>(0)?, title: row.get(1)?, subtitle: format!("belongs to: {}", row.get::<_,String>(2)?), category: "task".into() }) }) { for row in rows.flatten() { results.push(row); } }
     }
     if let Ok(mut stmt) = db.prepare(
-        "SELECT id, title, excerpt FROM skills WHERE title LIKE ?1 OR excerpt LIKE ?1 LIMIT 10",
+        "SELECT id, title, excerpt FROM skills WHERE title LIKE ?1 ESCAPE '\\' OR excerpt LIKE ?1 ESCAPE '\\' LIMIT 10",
     ) {
         if let Ok(rows) = stmt.query_map(rusqlite::params![&q], |row| {
             Ok(GlobalSearchHit {

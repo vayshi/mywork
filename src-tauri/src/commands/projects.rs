@@ -828,9 +828,11 @@ pub fn get_gantt_data(
             "SELECT id, from_id, to_id, relation_type FROM task_relations WHERE from_id IN ({ph}) OR to_id IN ({ph})"
         );
         let ids: Vec<&String> = subs.iter().map(|s| &s.id).collect();
+        let ids2: Vec<&String> = subs.iter().map(|s| &s.id).collect();
         let mut r_stmt = db.prepare(&sql).map_err(|e| e.to_string())?;
+        let all_params: Vec<&String> = ids.iter().chain(ids2.iter()).copied().collect();
         relations = r_stmt
-            .query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+            .query_map(rusqlite::params_from_iter(all_params.iter()), |row| {
                 Ok(TaskRelation {
                     id: row.get(0)?,
                     from_id: row.get(1)?,

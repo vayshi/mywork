@@ -73,11 +73,9 @@ pub fn create_project_from_plan_impl(
     )
     .map_err(|e| e.to_string())?;
 
-    // selected 为 None，或 phases/tasks 均为空 → 整项目落库（全选）
-    let full = match &selected {
-        None => true,
-        Some(s) => s.phases.is_empty() && s.tasks.is_empty(),
-    };
+    // selected 为 None 才视为整项目落库（全选）；
+    // 显式传入（即便为空）一律按"权威选择"处理 —— 空选择 = 采纳 0 项，不再回退到全选。
+    let full = selected.is_none();
 
     for (pi, ph) in plan.phases.iter().enumerate() {
         // 阶段入选：全选 或 显式勾选
@@ -301,6 +299,33 @@ mod tests {
             )
             .unwrap();
         assert_eq!(agent_logs, 1, "仅 1 笔 agent 审计");
+        drop(db);
+    }
+
+    #[test]
+    fn test_create_project_empty_selection_adopts_nothing() {
+        // 显式空选择必须 = 采纳 0 项，绝不能回退到全选（最不意外的语义）
+        let state = test_state();
+        let p = sample_plan();
+        let selected = PlanSelection {
+            phases: vec![],
+            tasks: vec![],
+        };
+        create_project_from_plan_impl(&state, p, Some(selected)).unwrap();
+
+        let db = state.db.lock().unwrap();
+        let phases: i32 = db.query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0)).unwrap();
+        assert_eq!(phases, 0, "空选择不应落库任何阶段");
+        let mains: i32 = db.query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0)).unwrap();
+        assert_eq!(mains, 0, "空选择不应落库任何主任务");
+        let agent_logs: i32 = db
+            .query_row(
+                "SELECT COUNT(*) FROM task_activity_log WHERE actor='agent'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(agent_logs, 0, "空选择不应产生 agent 审计");
         drop(db);
     }
 

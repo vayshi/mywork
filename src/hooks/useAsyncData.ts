@@ -19,7 +19,7 @@ interface AsyncState<T> {
  */
 export function useAsyncData<T>(
   fetcher: () => Promise<T>,
-  deps: any[] = [],
+  deps: unknown[] = [],
   showError = false,
   fallback?: T,
 ) {
@@ -29,13 +29,15 @@ export function useAsyncData<T>(
     error: null,
   });
   const cancelledRef = useRef(false);
+  const fetcherRef = useRef(fetcher);
+  fetcherRef.current = fetcher;
   const { notify } = useNotify();
 
   const execute = useCallback(async () => {
     cancelledRef.current = false;
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
-      const result = await fetcher();
+      const result = await fetcherRef.current();
       if (!cancelledRef.current) {
         setState({ data: result, loading: false, error: null });
       }
@@ -64,7 +66,7 @@ export function useAsyncData<T>(
       (updater: T | ((prev: T) => T)) =>
         setState((s) => ({
           ...s,
-          data: typeof updater === 'function' ? (updater as any)(s.data) : updater,
+          data: typeof updater === 'function' ? (updater as (prev: T) => T)(s.data) : updater,
         })),
       [],
     ),

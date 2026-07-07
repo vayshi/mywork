@@ -40,25 +40,33 @@ export default function TimeViews({ view }: TimeViewsProps) {
     try {
       const projects = await getProjects();
 
-      for (const project of projects) {
-        const phases = await getPhases(project.id);
-        for (const phase of phases) {
-          const mains = await getTaskMains(phase.id);
-          for (const main of mains) {
-            const subs = await getTaskSubs(main.id);
-            for (const sub of subs) {
-              // 已完成/已取消不计入时间视图（按 status 而非 completed 过滤）
-              const finished = sub.status === 'done' || sub.status === 'cancelled';
-              if (finished) continue;
-              if (view === 'today' && sub.due_date === todayStr) {
-                all.push({ ...sub, projectTitle: project.title });
-              } else if (view === 'overdue' && sub.due_date < todayStr && sub.due_date) {
-                all.push({ ...sub, projectTitle: project.title });
-              }
-            }
-          }
-        }
-      }
+      const projectResults = await Promise.all(
+        projects.map(async (project) => {
+          const phases = await getPhases(project.id);
+          const phaseResults = await Promise.all(
+            phases.map(async (phase) => {
+              const mains = await getTaskMains(phase.id);
+              const mainResults = await Promise.all(
+                mains.map(async (main) => {
+                  const subs = await getTaskSubs(main.id);
+                  return subs
+                    .filter((sub) => sub.status !== 'done' && sub.status !== 'cancelled')
+                    .filter((sub) => {
+                      if (view === 'today') return sub.due_date === todayStr;
+                      if (view === 'overdue') return sub.due_date < todayStr && sub.due_date;
+                      return false;
+                    })
+                    .map((sub) => ({ ...sub, projectTitle: project.title }));
+                }),
+              );
+              return mainResults.flat();
+            }),
+          );
+          return phaseResults.flat();
+        }),
+      );
+
+      all.push(...projectResults.flat());
     } catch (e) { notify(`加载时间视图失败: ${e}`); }
 
     setItems(all);

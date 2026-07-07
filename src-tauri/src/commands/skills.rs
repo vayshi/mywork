@@ -243,8 +243,9 @@ pub fn scan_skills_directory(
     state: State<AppState>,
     dir_path: String,
 ) -> Result<Vec<Skill>, String> {
-    let path = Path::new(&dir_path);
-    if !path.exists() {
+    let allowed_roots = crate::fs::get_allowed_roots(&state)?;
+    let safe = crate::fs::validate_path_any_root(&dir_path, &allowed_roots)?;
+    if !safe.is_dir() {
         return Err(format!("Directory does not exist: {}", dir_path));
     }
     // 兜底：确保 schema 已迁移
@@ -253,7 +254,7 @@ pub fn scan_skills_directory(
         crate::db::ensure_skills_schema(&db).map_err(|e| e.to_string())?;
     }
     let mut scanned: Vec<Skill> = Vec::new();
-    let entries = walk_dir_for_md(path, 0)?;
+    let entries = walk_dir_for_md(&safe, 0)?;
     for entry in &entries {
         let content = std::fs::read_to_string(&entry.path)
             .map_err(|e| format!("Failed to read '{}': {}", entry.path, e))?;

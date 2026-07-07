@@ -105,17 +105,21 @@ pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
     let mut findings: Vec<RiskFinding> = Vec::new();
 
     // 1) 取所有未完成子任务及其项目上下文
-    let mut sub_stmt = conn
-        .prepare(
-            "SELECT ts.id, ts.title, ts.due_date, ts.status, ts.priority, p.id, p.title \
-             FROM task_subs ts \
-             JOIN task_mains tm ON ts.main_id = tm.id \
-             JOIN task_phases tp ON tm.phase_id = tp.id \
-             JOIN projects p ON tp.project_id = p.id \
-             WHERE ts.status NOT IN ('done','cancelled')",
-        )
-        .expect("scan: prepare subs");
-    let subs: Vec<(String, String, String, String, String, String, String)> = sub_stmt
+    let mut sub_stmt = match conn.prepare(
+        "SELECT ts.id, ts.title, ts.due_date, ts.status, ts.priority, p.id, p.title \
+         FROM task_subs ts \
+         JOIN task_mains tm ON ts.main_id = tm.id \
+         JOIN task_phases tp ON tm.phase_id = tp.id \
+         JOIN projects p ON tp.project_id = p.id \
+         WHERE ts.status NOT IN ('done','cancelled')",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("scan: prepare subs failed: {}", e);
+            return findings;
+        }
+    };
+    let subs: Vec<(String, String, String, String, String, String, String)> = match sub_stmt
         .query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?, // id
@@ -126,10 +130,13 @@ pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
                 r.get::<_, String>(5)?, // project_id
                 r.get::<_, String>(6)?, // project_title
             ))
-        })
-        .expect("scan: query subs")
-        .filter_map(|r| r.ok())
-        .collect();
+        }) {
+        Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
+        Err(e) => {
+            log::error!("scan: query subs failed: {}", e);
+            return findings;
+        }
+    };
 
     // 状态 / 优先级映射，供 conflict 判定
     let mut sub_status: HashMap<String, String> = HashMap::new();
@@ -256,6 +263,7 @@ pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
     findings
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_finding(
     _conn: &Connection,
     project_id: &str,
@@ -303,14 +311,16 @@ pub fn persist_findings(conn: &Connection, findings: &[RiskFinding]) {
 
     let _ = conn.execute("DELETE FROM risk_findings WHERE dismissed = 0", []);
     for f in &kept {
-        let _ = conn.execute(
+        if let Err(e) = conn.execute(
             "INSERT INTO risk_findings (id, project_id, project_title, risk_type, severity, title, detail, task_id, created_at, dismissed) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)",
             rusqlite::params![
                 f.id, f.project_id, f.project_title, f.risk_type, f.severity,
                 f.title, f.detail, f.task_id, f.created_at
             ],
-        );
+        ) {
+            log::error!("Failed to persist risk finding: {}", e);
+        }
     }
 }
 
@@ -322,7 +332,13 @@ pub fn run_scan_and_emit(app: &AppHandle) {
         return;
     }
     let findings = {
-        let conn = state.db.lock().expect("sentinel: db lock poisoned");
+        let conn = match state.db.lock() {
+            Ok(c) => c,
+            Err(e) => {
+                log::error!("sentinel: db lock poisoned: {}", e);
+                return;
+            }
+        };
         let f = scan_project_risks(&conn);
         persist_findings(&conn, &f);
         f

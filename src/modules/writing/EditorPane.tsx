@@ -57,10 +57,17 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
 
   // Load file → initialize CodeMirror in one data flow
   const filePathRef = useRef(filePath);
+  const fileContentRef = useRef('');
   filePathRef.current = filePath;
 
   useEffect(() => {
     if (!filePath || !editorRef.current) return;
+
+    // Cancel any pending save from the previous file
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
 
     let cancelled = false;
 
@@ -75,6 +82,7 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
       }
       if (cancelled) return;
 
+      fileContentRef.current = text;
       setContent(text);
       updateWordCount(text);
 
@@ -85,13 +93,16 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
       const updateListener = EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           const newContent = update.state.doc.toString();
+          fileContentRef.current = newContent;
           setContent(newContent);
           setIsDirty(true);
           updateWordCount(newContent);
 
           if (saveTimer.current) clearTimeout(saveTimer.current);
           saveTimer.current = setTimeout(() => {
-            writeTextFile(filePathRef.current!, newContent).catch(() => notify('自动保存失败'));
+            const pathToFile = filePathRef.current;
+            if (!pathToFile || cancelled) return;
+            writeTextFile(pathToFile, fileContentRef.current).catch(() => notify('自动保存失败'));
             setIsDirty(false);
           }, 1500);
         }
@@ -177,13 +188,15 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
   }
 
   function simpleMarkdownToHtml(md: string): string {
+    const escapeHtml = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     return md
       .replace(/^### (.+)$/gm, '<h3>$1</h3>')
       .replace(/^## (.+)$/gm, '<h2>$1</h2>')
       .replace(/^# (.+)$/gm, '<h1>$1</h1>')
       .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
       .replace(/\*(.+?)\*/g, '<em>$1</em>')
-      .replace(/`(.+?)`/g, '<code>$1</code>')
+      .replace(/`(.+?)`/g, (_m, p1) => `<code>${escapeHtml(p1)}</code>`)
       .replace(/\[(.+?)\]\((.+?)\)/g, '<a href="$2">$1</a>')
       .replace(/^- (.+)$/gm, '<li>$1</li>')
       .replace(/^(\d+)\. (.+)$/gm, '<li>$2</li>')

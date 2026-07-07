@@ -146,7 +146,7 @@ pub fn validate_path(path_str: &str, root: &Path) -> Result<PathBuf, String> {
 
 /// Resolve all allowed root directories from the settings table.
 /// Returns a list of canonical paths that file operations are permitted to access.
-fn get_allowed_roots(state: &AppState) -> Result<Vec<PathBuf>, String> {
+pub fn get_allowed_roots(state: &AppState) -> Result<Vec<PathBuf>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     let mut roots = Vec::new();
     for key in &["workspace_root", "review_root", "skills_root"] {
@@ -168,7 +168,7 @@ fn get_allowed_roots(state: &AppState) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Validate that a path falls within at least one of the allowed roots.
-fn validate_path_any_root(path_str: &str, allowed_roots: &[PathBuf]) -> Result<PathBuf, String> {
+pub fn validate_path_any_root(path_str: &str, allowed_roots: &[PathBuf]) -> Result<PathBuf, String> {
     for root in allowed_roots {
         if let Ok(safe) = validate_path(path_str, root) {
             return Ok(safe);
@@ -253,8 +253,8 @@ pub fn create_directory(state: State<AppState>, path: String) -> Result<(), Stri
 
 #[tauri::command]
 pub fn delete_file(state: State<AppState>, path: String) -> Result<(), String> {
-    let root = get_workspace_root(&state)?;
-    let safe = validate_path(&path, &root)?;
+    let roots = get_allowed_roots(&state)?;
+    let safe = validate_path_any_root(&path, &roots)?;
     if safe.is_dir() {
         fs::remove_dir_all(&safe)
             .map_err(|e| format!("Failed to delete directory '{}': {}", safe.display(), e))
@@ -270,9 +270,9 @@ pub fn rename_file(
     old_path: String,
     new_path: String,
 ) -> Result<(), String> {
-    let root = get_workspace_root(&state)?;
-    let safe_old = validate_path(&old_path, &root)?;
-    let safe_new = validate_path(&new_path, &root)?;
+    let roots = get_allowed_roots(&state)?;
+    let safe_old = validate_path_any_root(&old_path, &roots)?;
+    let safe_new = validate_path_any_root(&new_path, &roots)?;
     fs::rename(&safe_old, &safe_new).map_err(|e| {
         format!(
             "Failed to rename '{}' to '{}': {}",
@@ -362,38 +362,6 @@ pub fn walk_dir_for_md(dir: &Path, depth: u32) -> Result<Vec<MdEntry>, String> {
 
 /// Resolve the workspace root from the settings table.
 ///
-/// Reads the `workspace_root` key persisted by the frontend via `set_setting`.
-/// Falls back to the process current directory only when the setting is empty
-/// or unset, and logs a warning so the misconfiguration is visible.
-///
-/// Returns an error only when the database lock cannot be acquired; an empty
-/// setting is *not* an error so that out-of-the-box first-run UX still works.
-fn get_workspace_root(state: &AppState) -> Result<PathBuf, String> {
-    let workspace_root = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        get_setting_sync(&conn, "workspace_root")
-            .map_err(|e| format!("Failed to read workspace_root setting: {}", e))?
-    };
-
-    if workspace_root.trim().is_empty() {
-        log::warn!(
-            "workspace_root setting is empty; falling back to current directory. \
-             Set it via the Settings UI to enable strict path validation."
-        );
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        return Ok(cwd.canonicalize().unwrap_or(cwd));
-    }
-
-    let root = PathBuf::from(&workspace_root);
-    if !root.exists() {
-        return Err(format!(
-            "Configured workspace_root does not exist: '{}'. \
-             Please update it in Settings.",
-            workspace_root
-        ));
-    }
-    Ok(root.canonicalize().unwrap_or(root))
-}
 
 #[cfg(test)]
 mod tests {

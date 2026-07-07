@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useAppStore } from '@/stores/appStore';
 import { conciergePlan, createProjectFromPlan, detectCliTool } from '@/services/tauri';
-import type { ConciergePlan } from '@/types';
+import type { ConciergePlan, PlanSelection } from '@/types';
 import PlanCard from './PlanCard';
 import KnowledgeView from './KnowledgeView';
 import './concierge.css';
@@ -57,11 +57,11 @@ export default function ConciergeModule() {
     setLoading(false);
   };
 
-  const adopt = async () => {
+  const adopt = async (selection?: PlanSelection) => {
     if (!plan) return;
     setAdopting(true);
     try {
-      await createProjectFromPlan(plan);
+      await createProjectFromPlan(plan, selection);
       setActiveModule('projects');
     } catch (e) {
       setError(typeof e === 'string' ? e : '创建项目失败');
