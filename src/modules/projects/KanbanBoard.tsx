@@ -1,9 +1,11 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef } from 'react';
 import {
   getKanbanCards, createKanbanCard, moveKanbanCard, deleteKanbanCard,
 } from '@/services/tauri';
 import type { KanbanCard } from '@/types';
+import { parseTags, tagHue } from '@/utils/tags';
 import { useAsyncData } from '@/hooks/useAsyncData';
+import { useNotify } from '@/hooks/useNotify';
 
 interface KanbanBoardProps {
   projectId: string;
@@ -11,10 +13,10 @@ interface KanbanBoardProps {
 
 type ColumnId = 'todo' | 'in_progress' | 'done';
 
-const columns: { id: ColumnId; label: string }[] = [
-  { id: 'todo', label: '待办 (To Do)' },
-  { id: 'in_progress', label: '进行中 (In Progress)' },
-  { id: 'done', label: '已完成 (Done)' },
+const columns: { id: ColumnId; label: string; dot: string }[] = [
+  { id: 'todo', label: '待办', dot: 'todo' },
+  { id: 'in_progress', label: '进行中', dot: 'in_progress' },
+  { id: 'done', label: '已完成', dot: 'done' },
 ];
 
 export default function KanbanBoard({ projectId }: KanbanBoardProps) {
@@ -22,10 +24,14 @@ export default function KanbanBoard({ projectId }: KanbanBoardProps) {
     () => getKanbanCards(projectId),
     [projectId],
     true,
+    [],
   );
   const [newTitle, setNewTitle] = useState('');
   const [newTags, setNewTags] = useState('');
   const dragItem = useRef<{ card: KanbanCard; fromCol: ColumnId } | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<ColumnId | null>(null);
+  const { notify } = useNotify();
 
   function getColumnCards(col: ColumnId) {
     return cards.filter((c) => c.column_type === col);
@@ -34,31 +40,38 @@ export default function KanbanBoard({ projectId }: KanbanBoardProps) {
   // ── Drag & Drop ──
   function handleDragStart(card: KanbanCard, col: ColumnId) {
     dragItem.current = { card, fromCol: col };
+    setDraggingId(card.id);
   }
 
-  function handleDragOver(e: React.DragEvent) {
+  function handleDragEnd() {
+    setDraggingId(null);
+    setDragOverCol(null);
+  }
+
+  function handleDragOver(e: React.DragEvent, col: ColumnId) {
     e.preventDefault();
+    if (dragOverCol !== col) setDragOverCol(col);
   }
 
   async function handleDrop(col: ColumnId) {
+    setDragOverCol(null);
     if (!dragItem.current) return;
     const { card } = dragItem.current;
 
     if (card.column_type !== col) {
-      const prevCards = [...cards]; // snapshot for rollback
-      // Update locally (optimistic)
+      const prevCards = [...cards];
       setCards((prev) =>
         prev.map((c) => (c.id === card.id ? { ...c, column_type: col } : c)),
       );
-      // Update backend
       try {
         await moveKanbanCard(card.id, col);
       } catch {
-        // Revert on failure — restore previous column state
         setCards(prevCards);
+        notify('拖拽操作失败，已恢复');
       }
     }
     dragItem.current = null;
+    setDraggingId(null);
   }
 
   // ── Create Card ──
@@ -70,7 +83,8 @@ export default function KanbanBoard({ projectId }: KanbanBoardProps) {
       setCards((prev) => [...prev, created]);
       setNewTitle('');
       setNewTags('');
-    } catch { /* ignore */ }
+      notify('卡片已添加', 'success');
+    } catch { notify('添加卡片失败'); }
   }
 
   async function handleDelete(id: string) {
@@ -78,14 +92,6 @@ export default function KanbanBoard({ projectId }: KanbanBoardProps) {
       await deleteKanbanCard(id);
       setCards((prev) => prev.filter((c) => c.id !== id));
     } catch { /* ignore */ }
-  }
-
-  function parseTags(tagsJson: string): string[] {
-    try {
-      return JSON.parse(tagsJson);
-    } catch {
-      return [];
-    }
   }
 
   if (!projectId) {
@@ -104,12 +110,15 @@ export default function KanbanBoard({ projectId }: KanbanBoardProps) {
         {columns.map((col) => (
           <div
             key={col.id}
-            className="kanban-col"
-            onDragOver={handleDragOver}
+            className={`kanban-col${dragOverCol === col.id ? ' drag-over' : ''}`}
+            onDragOver={(e) => handleDragOver(e, col.id)}
             onDrop={() => handleDrop(col.id)}
           >
             <div className="kanban-col-header">
-              <span>{col.label}</span>
+              <span className="col-label">
+                <span className={`kanban-col-dot ${col.dot}`} />
+                {col.label}
+              </span>
               <span className="kanban-count">{getColumnCards(col.id).length}</span>
             </div>
 
@@ -117,13 +126,21 @@ export default function KanbanBoard({ projectId }: KanbanBoardProps) {
               {getColumnCards(col.id).map((card) => (
                 <div
                   key={card.id}
-                  className={`kanban-card${col.id === 'done' ? ' done' : ''}`}
+                  className={`kanban-card${col.id === 'done' ? ' done' : ''}${draggingId === card.id ? ' dragging' : ''}`}
                   draggable
                   onDragStart={() => handleDragStart(card, col.id)}
+                  onDragEnd={handleDragEnd}
                 >
+                  <span className={`kanban-priority-bar ${card.priority}`} aria-hidden="true" />
                   <div className="card-tags">
                     {parseTags(card.tags).map((tag, i) => (
-                      <span key={i} className="tag">{tag}</span>
+                      <span
+                        key={i}
+                        className="tag tag-colored"
+                        style={{ ['--tag-h' as string]: tagHue(tag) } as React.CSSProperties}
+                      >
+                        {tag}
+                      </span>
                     ))}
                   </div>
                   <div className="card-title">{card.title}</div>

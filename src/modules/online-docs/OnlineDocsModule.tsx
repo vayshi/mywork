@@ -4,19 +4,22 @@ import {
 } from '@/services/tauri';
 import type { Bookmark } from '@/types';
 import { useAsyncData } from '@/hooks/useAsyncData';
+import { useNotify } from '@/hooks/useNotify';
 import './online-docs.css';
 
 export default function OnlineDocsModule() {
-  const { data: bookmarks, setData: setBookmarks, reload } = useAsyncData<Bookmark[]>(
+  const { data: bookmarks, reload } = useAsyncData<Bookmark[]>(
     () => getBookmarks(),
     [],
     true,
+    [],
   );
   const [activeUrl, setActiveUrl] = useState<string | null>(null);
   const [activeTitle, setActiveTitle] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [formCategory, setFormCategory] = useState('');
+  const { notify } = useNotify();
   const [formTitle, setFormTitle] = useState('');
   const [formUrl, setFormUrl] = useState('');
 
@@ -34,6 +37,18 @@ export default function OnlineDocsModule() {
     setFormTitle('');
     setFormUrl('');
     setShowForm(true);
+  }
+
+  function handleUrlChange(url: string) {
+    setFormUrl(url);
+    if (!formTitle.trim() && url.trim()) {
+      try {
+        const hostname = new URL(url.trim()).hostname;
+        setFormTitle(hostname);
+      } catch {
+        // invalid URL, skip auto-fill
+      }
+    }
   }
 
   function openEditForm(b: Bookmark) {
@@ -64,7 +79,7 @@ export default function OnlineDocsModule() {
       await deleteBookmark(id);
       await reload();
       if (activeUrl) setActiveUrl(null);
-    } catch { /* ignore */ }
+    } catch (e) { notify(`删除书签失败: ${e}`); }
   }
 
   function handleOpen(url: string, title: string) {
@@ -100,7 +115,7 @@ export default function OnlineDocsModule() {
             <div className="docs-form">
               <input className="inline-input small" placeholder="分类" value={formCategory} onChange={(e) => setFormCategory(e.target.value)} />
               <input className="inline-input small" placeholder="标题" value={formTitle} onChange={(e) => setFormTitle(e.target.value)} />
-              <input className="inline-input small" placeholder="URL (https://...)" value={formUrl} onChange={(e) => setFormUrl(e.target.value)} />
+              <input className="inline-input small" placeholder="URL (https://...)" value={formUrl} onChange={(e) => handleUrlChange(e.target.value)} />
               <div className="docs-form-actions">
                 <button className="btn btn-primary btn-xs" onClick={handleSave}>{editId ? '更新' : '添加'}</button>
                 <button className="btn btn-secondary btn-xs" onClick={() => setShowForm(false)}>取消</button>

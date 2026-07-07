@@ -5,7 +5,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { EditorState } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import type { Notification } from '@/hooks/useNotify';
+import { useNotify } from '@/hooks/useNotify';
 
 interface EditorPaneProps {
   filePath: string | null;
@@ -47,10 +47,13 @@ const personalOsTheme = EditorView.theme(
 export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const [content, setContent] = useState('');
+  const [, setContent] = useState('');
   const [isDirty, setIsDirty] = useState(false);
   const [wordCount, setWordCount] = useState(0);
+  const [showPreview, setShowPreview] = useState(false);
+  const [previewHtml, setPreviewHtml] = useState('');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { notify } = useNotify();
 
   // Load file → initialize CodeMirror in one data flow
   const filePathRef = useRef(filePath);
@@ -67,6 +70,7 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
       try {
         text = await readTextFile(filePath!);
       } catch {
+        notify('文件加载失败');
         text = '// Error loading file';
       }
       if (cancelled) return;
@@ -87,7 +91,7 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
 
           if (saveTimer.current) clearTimeout(saveTimer.current);
           saveTimer.current = setTimeout(() => {
-            writeTextFile(filePathRef.current!, newContent).catch(() => {});
+            writeTextFile(filePathRef.current!, newContent).catch(() => notify('自动保存失败'));
             setIsDirty(false);
           }, 1500);
         }
@@ -164,6 +168,32 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
     view.focus();
   }
 
+  function togglePreview() {
+    if (!showPreview) {
+      const text = viewRef.current?.state.doc.toString() || '';
+      setPreviewHtml(simpleMarkdownToHtml(text));
+    }
+    setShowPreview(!showPreview);
+  }
+
+  function simpleMarkdownToHtml(md: string): string {
+    return md
+      .replace(/^### (.+)$/gm, '<h3>$1</h3>')
+      .replace(/^## (.+)$/gm, '<h2>$1</h2>')
+      .replace(/^# (.+)$/gm, '<h1>$1</h1>')
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*(.+?)\*/g, '<em>$1</em>')
+      .replace(/`(.+?)`/g, '<code>$1</code>')
+      .replace(/\[(.+?)\]\((.+?)\)/g, '<a href="$2">$1</a>')
+      .replace(/^- (.+)$/gm, '<li>$1</li>')
+      .replace(/^(\d+)\. (.+)$/gm, '<li>$2</li>')
+      .replace(/(<li>.*<\/li>\n?)+/g, (m) => `<ul>${m}</ul>`)
+      .replace(/^---$/gm, '<hr>')
+      .replace(/\n\n/g, '</p><p>')
+      .replace(/^(?!<[hluao])/gm, '<p>$&')
+      + '';
+  }
+
   if (!filePath) {
     return (
       <div className="editor-pane">
@@ -184,14 +214,27 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
         <button title="Heading" onClick={handleHeading}>H</button>
         <button title="Link (Ctrl+K)" onClick={handleLink}>🔗</button>
         <div className="editor-toolbar-divider" />
+        <button
+          title={showPreview ? '编辑模式' : '预览模式'}
+          onClick={togglePreview}
+          className={showPreview ? 'active' : ''}
+        >
+          {showPreview ? '✏️' : '👁'}
+        </button>
         <span className="editor-file-name">{fileName}</span>
         <div style={{ flex: 1 }} />
         {isDirty && <span className="editor-status unsaved">未保存</span>}
         <span className="editor-status">字数: {wordCount}</span>
       </div>
 
-      {/* CodeMirror Container */}
-      <div className="editor-cm-container" ref={editorRef} />
+      {/* Content */}
+      <div className="editor-content-area">
+        {showPreview ? (
+          <div className="editor-preview" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+        ) : (
+          <div className="editor-cm-container" ref={editorRef} />
+        )}
+      </div>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
-import { getProjects, createProject, deleteProject } from '@/services/tauri';
+import { getProjects, createProject, deleteProject, getHealthScores } from '@/services/tauri';
 import { ProgressBar } from '@/components/common';
-import type { Project } from '@/types';
+import type { Project, HealthScore } from '@/types';
 import { useAsyncData } from '@/hooks/useAsyncData';
 
 interface ProjectListProps {
@@ -17,11 +17,21 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
     () => getProjects(),
     [],
     true,
+    [],
   );
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // 哨兵健康度（P0-1）：项目卡片徽标数据源
+  const [health, setHealth] = useState<Record<string, HealthScore>>({});
+
+  // 项目列表变化（含增删/重载）后刷新健康度
+  useEffect(() => {
+    getHealthScores()
+      .then((list) => setHealth(Object.fromEntries(list.map((h) => [h.project_id, h]))))
+      .catch(() => {});
+  }, [projects]);
 
   // Open the create form when parent (Topbar / GlobalSearch) requests it
   useEffect(() => {
@@ -116,6 +126,28 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
     }
   }
 
+  // Overall project status — combines progress & due date for the accent bar / badge
+  function getProjectStatus(project: Project): 'ontrack' | 'urgent' | 'overdue' | 'done' {
+    if (project.progress >= 100) return 'done';
+    const due = getDueDateStatus(project.due_date);
+    if (due === 'overdue') return 'overdue';
+    if (due === 'urgent') return 'urgent';
+    return 'ontrack';
+  }
+
+  const STATUS_LABELS: Record<string, string> = {
+    ontrack: '进行中',
+    urgent: '紧急',
+    overdue: '逾期',
+    done: '已完成',
+  };
+
+  // First letter of title for the avatar circle
+  function getAvatarChar(title: string): string {
+    const t = title.trim();
+    return t ? t[0].toUpperCase() : '·';
+  }
+
   if (loading) {
     return <div className="view-section active"><p className="placeholder-hint">加载中...</p></div>;
   }
@@ -207,23 +239,37 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
           </div>
         )}
 
-        {projects.map((project) => (
+        {projects.map((project) => {
+          const status = getProjectStatus(project);
+          return (
           <div
             key={project.id}
-            className="project-card"
+            className={`project-card status-${status}`}
             onClick={() => onSelectProject(project.id)}
           >
             {/* Card Header */}
             <div className="card-header">
               <div className="card-title-section">
-                <h4 className="card-title">{project.title}</h4>
-                <button
-                  className="card-delete-btn"
-                  onClick={(e) => handleDelete(project.id, e)}
-                  title="删除项目"
-                >
-                  ✕
-                </button>
+                <div className="card-avatar">{getAvatarChar(project.title)}</div>
+                <div className="card-title-wrap">
+                  <h4 className="card-title">{project.title}</h4>
+                  <span className={`card-status ${status}`}>{STATUS_LABELS[status]}</span>
+                  {health[project.id] && (
+                    <span
+                      className={`health-pill level-${health[project.id].level}`}
+                      title="哨兵健康度（本地规则气压表）"
+                    >
+                      {health[project.id].score}
+                    </span>
+                  )}
+                  <button
+                    className="card-delete-btn"
+                    onClick={(e) => handleDelete(project.id, e)}
+                    title="删除项目"
+                  >
+                    ✕
+                  </button>
+                </div>
               </div>
               {project.description && (
                 <p className="card-description">{project.description}</p>
@@ -271,10 +317,11 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
 
             {/* Card Footer */}
             <div className="card-footer">
-              <span className="card-action-hint">点击查看详情</span>
+              <span className="card-action-hint">点击查看详情 →</span>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

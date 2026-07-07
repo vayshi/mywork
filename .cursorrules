@@ -1,0 +1,81 @@
+# Personal OS — AI Coding Rules
+# 此文件是 AI 辅助开发工具（Cursor / Claude Code / Copilot 等）的规则约束。
+# 所有 AI 生成的代码必须遵循以下规则。
+
+## 项目概述
+Personal OS 是一个 Local-first 桌面应用，使用 Tauri 2 (Rust) + React 19 + TypeScript。
+6 大功能模块：projects, skills, writing, online-docs, review, settings。
+详细设计文档在 docs/sdd/ 目录下。
+
+## 不可违反的规则
+
+### 架构锁定
+1. 功能模块固定为 6 个，禁止新增或删除模块
+2. 前端框架: React 19 + Zustand 5 + Vite 6（禁止引入其他框架/状态管理/构建工具）
+3. 后端: Rust + Tauri 2 + rusqlite（禁止引入 ORM 或其他数据库）
+4. 禁止引入 CSS 框架（Tailwind/Bootstrap 等）和 UI 组件库（Ant Design/MUI 等）
+5. 禁止引入路由库，模块切换通过 Zustand 状态管理
+
+### 数据流约束
+6. 前端不可直接调用 invoke()，必须通过 src/services/tauri.ts 封装
+7. 后端新增命令必须在 src-tauri/src/lib.rs 的 invoke_handler 中注册
+8. 跨模块状态放入 src/stores/appStore.ts，模块内部状态使用 React useState
+9. 数据获取使用 src/hooks/useAsyncData.ts Hook
+
+### 安全约束
+10. 所有文件系统操作必须经过 src-tauri/src/fs.rs 的 validate_path() 校验
+11. 禁止在路径中允许 .. 组件
+12. SQL 必须使用 rusqlite::params![] 参数化查询，禁止字符串拼接
+13. 禁止直接执行用户输入作为 shell 命令
+
+### 编码规范
+14. 导入使用 @/ 别名，不使用深层相对路径
+15. CSS 使用 CSS 变量，不硬编码颜色
+16. TypeScript strict 模式，零错误
+17. Rust 代码通过 cargo fmt 和 cargo clippy（零警告）
+18. 组件文件名 PascalCase.tsx，Hook 文件名 camelCase.ts
+
+## 文件结构
+- src/components/ — 通用组件（layout, common, icons）
+- src/modules/ — 6 大功能模块（每个模块独立目录 + CSS）
+- src/stores/ — Zustand 状态管理
+- src/hooks/ — 自定义 Hooks
+- src/services/ — Tauri IPC 封装（tauri.ts）
+- src/types/ — TypeScript 类型定义
+- src/styles/ — CSS 样式
+- src-tauri/src/ — Rust 后端（lib.rs, db.rs, commands.rs, fs.rs, adapter/）
+
+## IPC 命令规范
+- Rust 命令名: snake_case（如 get_projects）
+- 前端封装名: camelCase（如 getProjects）
+- 参数名: Rust snake_case ↔ 前端 camelCase（Tauri 自动转换）
+- 事件名: kebab-case（如 chat-stream）
+- 所有命令返回 Result<T, String>
+
+## 数据库规范
+- SQLite 8 张表: projects, task_phases, task_mains, task_subs, kanban_cards, skills, bookmarks, reviews, settings
+- 外键 ON DELETE CASCADE
+- ID 使用 UUID v4
+- 时间使用 chrono Local::now()
+
+## 设计文档
+变更代码前，先阅读 docs/sdd/ 目录下的对应文档：
+- 需求变更 → 01-prd.md
+- 技术栈变更 → 02-tech-stack.md
+- 架构变更 → 03-architecture.md
+- 数据模型变更 → 04-data-model.md
+- API 变更 → 05-api-contract.md
+- 模块变更 → 06-module-specs.md
+- 编码规范 → 07-constraints.md
+- 验证清单 → 08-verification.md
+
+## 变更后检查
+每次代码变更后运行：
+```bash
+npx tsc --noEmit           # TypeScript 零错误
+npm run build              # 构建成功
+npx vitest run             # 测试通过
+cd src-tauri && cargo test --lib   # Rust 测试通过
+cd src-tauri && cargo fmt --check  # 格式化检查
+cd src-tauri && cargo clippy       # Lint 检查
+```

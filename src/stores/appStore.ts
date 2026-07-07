@@ -1,39 +1,34 @@
 import { create } from 'zustand';
-import type { ModuleId, KanbanColumn } from '@/types';
+import type { ModuleId, DashboardFocusTarget } from '@/types';
 
 interface AppStore {
   // ── Navigation ──
   activeModule: ModuleId;
   setActiveModule: (module: ModuleId) => void;
 
-  // ── Project Sub-Views ──
-  activeProjectView: 'list' | 'detail' | 'kanban' | 'today' | 'overdue';
-  setActiveProjectView: (view: 'list' | 'detail' | 'kanban' | 'today' | 'overdue') => void;
-
-  // ── Kanban Drag ──
-  draggedCardId: string | null;
-  setDraggedCardId: (id: string | null) => void;
-
   // ── Global "Create Project" trigger ──
   // Incremented by Topbar / GlobalSearch to ask ProjectsModule to open its create form.
   createProjectSignal: number;
   triggerCreateProject: () => void;
+
+  // ── Cross-module focus target (dashboard → other modules) ──
+  // Set by dashboard cards when the user clicks a linked item;
+  // target modules read it via useEffect and clear it after focusing.
+  dashboardFocusTarget: DashboardFocusTarget | null;
+  setDashboardFocusTarget: (t: DashboardFocusTarget | null) => void;
 }
 
 export const useAppStore = create<AppStore>((set) => ({
   // ── Navigation ──
-  activeModule: 'projects',
+  // Default landing page is the dashboard (Apex Dashboard integration).
+  activeModule: 'dashboard',
   setActiveModule: (module) => set({ activeModule: module }),
-
-  // ── Project Sub-Views ──
-  activeProjectView: 'list',
-  setActiveProjectView: (view) => set({ activeProjectView: view }),
-
-  // ── Kanban Drag ──
-  draggedCardId: null,
-  setDraggedCardId: (id) => set({ draggedCardId: id }),
 
   // ── Global "Create Project" trigger ──
   createProjectSignal: 0,
   triggerCreateProject: () => set((s) => ({ createProjectSignal: s.createProjectSignal + 1 })),
+
+  // ── Cross-module focus target ──
+  dashboardFocusTarget: null,
+  setDashboardFocusTarget: (t) => set({ dashboardFocusTarget: t }),
 }));

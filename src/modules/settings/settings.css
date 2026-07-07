@@ -2,6 +2,7 @@
 .settings-container {
   max-width: 720px;
   margin: 0 auto;
+  font-family: var(--font-body);
 }
 
 .settings-page-title {
@@ -20,8 +21,9 @@
   margin-bottom: 16px;
   font-family: var(--font-display);
   font-size: 15px;
-  border-bottom: 1px solid var(--border);
   padding-bottom: 8px;
+  border-bottom: 2px solid transparent;
+  border-image: linear-gradient(90deg, var(--accent), transparent) 1;
 }
 
 .settings-hint {
@@ -53,11 +55,14 @@
   color: var(--fg);
   font-family: var(--font-mono);
   font-size: 13px;
+  transition: border-color var(--duration-fast) var(--ease-out),
+              box-shadow var(--duration-fast) var(--ease-out);
 }
 
 .form-row input:focus {
   border-color: var(--accent);
   outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 /* ── CLI Row ──────────────────────────────────────────── */
@@ -71,6 +76,26 @@
   font-size: 11px;
   font-family: var(--font-mono);
   color: var(--muted);
+}
+
+/* ── CLI Status Badge ─────────────────────────────────── */
+.status-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--radius);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.status-badge.success {
+  color: var(--success);
+  background: var(--success-soft);
+}
+
+.status-badge.warning {
+  color: var(--warning);
+  background: var(--warning-soft);
 }
 
 /* ── Git Panel ────────────────────────────────────────── */
@@ -91,6 +116,13 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding-right: 24px;
+  border-right: 1px dashed color-mix(in oklch, var(--border) 60%, transparent);
+}
+
+.git-info-item:last-child {
+  padding-right: 0;
+  border-right: none;
 }
 
 .git-label {
@@ -117,6 +149,10 @@
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+.git-commit-row .btn.btn-primary:hover {
+  box-shadow: var(--shadow-accent);
 }
 
 .git-result {
@@ -146,3 +182,6 @@
   color: var(--success);
   font-family: var(--font-mono);
 }
+
+.path-input-row { display: flex; gap: 8px; }
+.path-input-row input { flex: 1; }

@@ -4,12 +4,16 @@ import {
   detectCliTool, gitStatus, gitCommitPush,
 } from '@/services/tauri';
 import type { CliToolInfo, GitStatus as GitStatusType } from '@/services/tauri';
+import { open } from '@tauri-apps/plugin-dialog';
 import './settings.css';
 
 export default function SettingsModule() {
   const [workspaceRoot, setWorkspaceRoot] = useState('');
   const [skillsRoot, setSkillsRoot] = useState('');
   const [reviewRoot, setReviewRoot] = useState('');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    return (document.documentElement.getAttribute('data-theme') as 'light' | 'dark') || 'light';
+  });
   const [claudeInfo, setClaudeInfo] = useState<CliToolInfo | null>(null);
   const [openCodeInfo, setOpenCodeInfo] = useState<CliToolInfo | null>(null);
   const [gitInfo, setGitInfo] = useState<GitStatusType | null>(null);
@@ -66,6 +70,21 @@ export default function SettingsModule() {
     setPushing(false);
   }
 
+  // ── Theme ──
+  function handleThemeChange(newTheme: 'light' | 'dark') {
+    setTheme(newTheme);
+    document.documentElement.setAttribute('data-theme', newTheme);
+    localStorage.setItem('personal-os-theme', newTheme);
+  }
+
+  useEffect(() => {
+    const saved = localStorage.getItem('personal-os-theme') as 'light' | 'dark' | null;
+    if (saved) {
+      setTheme(saved);
+      document.documentElement.setAttribute('data-theme', saved);
+    }
+  }, []);
+
   // ── Save ──
   async function handleSave() {
     setSaving(true);
@@ -92,15 +111,55 @@ export default function SettingsModule() {
           <div className="settings-group-title">📦 数据主权路由 (Data Vault)</div>
           <div className="form-row">
             <label>本地工作区根目录</label>
-            <input type="text" value={workspaceRoot} onChange={(e) => setWorkspaceRoot(e.target.value)} placeholder="/Users/workspace/personal-os-vault" />
+            <div className="path-input-row">
+              <input type="text" value={workspaceRoot} onChange={(e) => setWorkspaceRoot(e.target.value)} placeholder="/Users/workspace/personal-os-vault" />
+              <button className="btn btn-secondary btn-sm" onClick={async () => {
+                const dir = await open({ directory: true, multiple: false, title: '选择工作区根目录' });
+                if (dir) setWorkspaceRoot(dir as string);
+              }}>📁 浏览</button>
+            </div>
           </div>
           <div className="form-row">
             <label>Skill 目录路径</label>
-            <input type="text" value={skillsRoot} onChange={(e) => setSkillsRoot(e.target.value)} placeholder="./skills" />
+            <div className="path-input-row">
+              <input type="text" value={skillsRoot} onChange={(e) => setSkillsRoot(e.target.value)} placeholder="./skills" />
+              <button className="btn btn-secondary btn-sm" onClick={async () => {
+                const dir = await open({ directory: true, multiple: false, title: '选择 Skill 目录' });
+                if (dir) setSkillsRoot(dir as string);
+              }}>📁 浏览</button>
+            </div>
           </div>
           <div className="form-row">
             <label>复盘目录路径</label>
-            <input type="text" value={reviewRoot} onChange={(e) => setReviewRoot(e.target.value)} placeholder="./reviews" />
+            <div className="path-input-row">
+              <input type="text" value={reviewRoot} onChange={(e) => setReviewRoot(e.target.value)} placeholder="./reviews" />
+              <button className="btn btn-secondary btn-sm" onClick={async () => {
+                const dir = await open({ directory: true, multiple: false, title: '选择复盘目录' });
+                if (dir) setReviewRoot(dir as string);
+              }}>📁 浏览</button>
+            </div>
+          </div>
+        </div>
+
+        {/* ── Theme ── */}
+        <div className="settings-group">
+          <div className="settings-group-title">🎨 外观主题</div>
+          <div className="form-row">
+            <label>界面主题</label>
+            <div className="cli-row">
+              <button
+                className={`btn btn-sm ${theme === 'light' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => handleThemeChange('light')}
+              >
+                ☀️ 浅色
+              </button>
+              <button
+                className={`btn btn-sm ${theme === 'dark' ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={() => handleThemeChange('dark')}
+              >
+                🌙 深色
+              </button>
+            </div>
           </div>
         </div>
 

@@ -1,12 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { getSetting, readDirectoryTree, readTextFile, writeTextFile } from '@/services/tauri';
-import { getReviews, generateDailyReview } from '@/services/tauri';
-import type { FsEntry, Review } from '@/types';
+import { generateDailyReview } from '@/services/tauri';
+import type { FsEntry } from '@/types';
 import { EditorView, basicSetup } from 'codemirror';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { EditorState } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { useNotify } from '@/hooks/useNotify';
 import './review.css';
 
 const reviewTheme = EditorView.theme({
@@ -23,10 +24,11 @@ export default function ReviewModule() {
   const [reviewRoot, setReviewRoot] = useState('');
   const [tree, setTree] = useState<FsEntry[]>([]);
   const [activeFile, setActiveFile] = useState<string | null>(null);
-  const [editorState, setEditorState] = useState('');
+  const [, setEditorState] = useState('');
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [generating, setGenerating] = useState(false);
+  const { notify } = useNotify();
 
   useEffect(() => {
     initWorkspace();
@@ -88,12 +90,12 @@ export default function ReviewModule() {
 
   const debounceSave = useCallback(
     ((content: string) => {
-      const timer = setTimeout(async () => {
+      const debounceTimer = setTimeout(async () => {
         if (activeFile) {
-          try { await writeTextFile(activeFile, content); } catch { /* ignore */ }
+          try { await writeTextFile(activeFile, content); } catch { notify('自动保存失败'); }
         }
       }, 1500);
-      return () => clearTimeout(timer);
+      return () => clearTimeout(debounceTimer);
     }) as (content: string) => void,
     [activeFile],
   );
@@ -116,10 +118,24 @@ export default function ReviewModule() {
       // Refresh tree
       const t = await readDirectoryTree(reviewRoot, 3).catch(() => []);
       setTree(t);
+      notify('复盘模板已生成', 'success');
     } catch (e) {
-      console.error('Generate failed:', e);
+      notify(`生成失败: ${e}`);
     }
     setGenerating(false);
+  }
+
+  // ── Toolbar format helpers ──
+  function formatInsert(before: string, after = '') {
+    const view = viewRef.current;
+    if (!view) return;
+    const { from, to } = view.state.selection.main;
+    const selected = view.state.sliceDoc(from, to);
+    view.dispatch({
+      changes: { from, to, insert: `${before}${selected}${after}` },
+      selection: { anchor: from + before.length },
+    });
+    view.focus();
   }
 
   function renderTree(entries: FsEntry[], depth = 0): React.ReactNode {
@@ -166,6 +182,11 @@ export default function ReviewModule() {
         <div className="review-editor">
           {activeFile ? (
             <div className="review-toolbar">
+              <button title="Bold" onClick={() => formatInsert('**', '**')}><b>B</b></button>
+              <button title="Italic" onClick={() => formatInsert('*', '*')}><i>I</i></button>
+              <button title="Heading" onClick={() => formatInsert('## ')}>H</button>
+              <button title="Link" onClick={() => formatInsert('[', '](url)')}>🔗</button>
+              <div style={{ flex: 1 }} />
               <span className="review-file-name">{activeFile.split('/').pop()}</span>
             </div>
           ) : (

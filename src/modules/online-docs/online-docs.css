@@ -3,9 +3,10 @@
   display: flex;
   height: calc(100vh - 140px);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   overflow: hidden;
   background: var(--surface);
+  box-shadow: var(--shadow-sm);
 }
 
 /* ── Sidebar ──────────────────────────────────────────── */
@@ -53,30 +54,52 @@
   padding: 8px 0;
 }
 
+/* Category header: smaller mono + uppercase + muted */
 .docs-category-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 6px 12px;
-  font-size: 12px;
+  font-size: 10px;
   font-weight: 600;
   color: var(--muted);
   font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
   margin-top: 8px;
+  user-select: none;
 }
 
+/* Bookmark item: active with 3px left accent indicator */
 .docs-bookmark-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 6px 12px;
   cursor: pointer;
-  transition: background 0.1s;
+  transition: background var(--duration-fast) var(--ease-out);
   gap: 8px;
+  position: relative;
 }
 
 .docs-bookmark-item:hover { background: var(--fg-soft); }
-.docs-bookmark-item.active { background: var(--accent-soft); }
+
+.docs-bookmark-item.active {
+  background: var(--accent-soft);
+}
+
+/* Active indicator: 3px left accent bar */
+.docs-bookmark-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+  transition: background var(--duration-fast) var(--ease-out);
+}
 
 .docs-bookmark-info {
   flex: 1;
@@ -102,20 +125,42 @@
   text-overflow: ellipsis;
 }
 
+/* Bookmark actions: refined hover-reveal buttons */
 .docs-bookmark-actions {
   display: flex;
   gap: 2px;
   opacity: 0;
-  transition: opacity 0.1s;
+  transition: opacity var(--duration-fast) var(--ease-out);
 }
 
 .docs-bookmark-item:hover .docs-bookmark-actions { opacity: 1; }
 
+.docs-bookmark-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  transition: all var(--duration-fast) var(--ease-out);
+}
+
+.docs-bookmark-actions button:hover {
+  background: var(--fg-soft);
+  color: var(--fg);
+}
+
+/* Empty state: refined centered placeholder */
 .docs-empty {
-  padding: 24px;
+  padding: 32px 24px;
   text-align: center;
   color: var(--muted);
   font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
 }
 
 /* ── Browser ──────────────────────────────────────────── */
@@ -126,6 +171,7 @@
   overflow: hidden;
 }
 
+/* Browser header with refined traffic-light dots */
 .browser-header {
   display: flex;
   align-items: center;
@@ -137,15 +183,24 @@
 
 .browser-dots {
   display: flex;
-  gap: 6px;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
+/* Refined smaller dots with slightly larger border-radius feel */
 .browser-dots span {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
+  opacity: 0.85;
+  transition: opacity var(--duration-fast) var(--ease-out);
 }
 
+.browser-dots span:hover {
+  opacity: 1;
+}
+
+/* URL bar: accent ring on focus */
 .browser-url-bar {
   flex: 1;
   display: flex;
@@ -158,6 +213,12 @@
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--muted);
+  transition: all var(--duration-fast) var(--ease-out);
+}
+
+.browser-url-bar:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .browser-url-lock { font-size: 11px; }
@@ -169,12 +230,13 @@
   white-space: nowrap;
 }
 
+/* Browser content: consistent background, refined welcome */
 .browser-content {
   flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #f5f6f7;
+  background: var(--bg);
   overflow: hidden;
   position: relative;
 }
@@ -185,7 +247,26 @@
   border: none;
 }
 
+/* Welcome state: refined centered presentation */
 .browser-welcome {
   text-align: center;
   color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  animation: fade-in var(--duration-slow) var(--ease-out) both;
+}
+
+.browser-welcome-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg-soft);
+}
+
+.browser-welcome-hint {
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  opacity: 0.7;
 }

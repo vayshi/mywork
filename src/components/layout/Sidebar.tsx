@@ -4,11 +4,13 @@ import navItems from './navConfig';
 import SidebarChat from './SidebarChat';
 import {
   IconProjects, IconSkills, IconWriting, IconOnlineDocs,
-  IconReview, IconSettings,
+  IconReview, IconSettings, IconDashboard, IconConcierge,
 } from '@/components/icons';
 
 const iconMap: Record<ModuleId, React.FC<{ size?: number; className?: string }>> = {
+  dashboard: IconDashboard,
   projects: IconProjects,
+  concierge: IconConcierge,
   skills: IconSkills,
   writing: IconWriting,
   'online-docs': IconOnlineDocs,

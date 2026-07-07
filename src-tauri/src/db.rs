@@ -1,13 +1,56 @@
 use rusqlite::Connection;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
 pub struct AppState {
     pub db: Mutex<Connection>,
+    /// 哨兵脏标记：任意写命令成功后置 true，Rust 端防抖 loop 据此触发扫描。
+    pub sentinel_dirty: Arc<AtomicBool>,
+    /// 哨兵唤醒信号：与 `sentinel_dirty` 配合实现事件驱动防抖（替代前端防抖）。
+    pub sentinel_notify: Arc<Notify>,
+    /// 哨兵总开关：由用户手动控制。关闭时 `mark_sentinel_dirty` 直接跳过（不置脏、不唤醒），
+    /// 确保关闭后零后台活动；默认关闭，避免盲目扫描。
+    pub sentinel_enabled: Arc<AtomicBool>,
+}
+
+impl AppState {
+    /// 标记哨兵需要重新扫描（写命令成功后调用，零 LLM 依赖）。
+    /// 若哨兵被用户关闭，则直接返回——不置脏、不唤醒 loop，彻底零后台开销。
+    pub fn mark_sentinel_dirty(&self) {
+        if !self.sentinel_enabled.load(Ordering::SeqCst) {
+            return;
+        }
+        self.sentinel_dirty.store(true, Ordering::SeqCst);
+        self.sentinel_notify.notify_one();
+    }
+
+    /// 读取哨兵开关状态。
+    pub fn is_sentinel_enabled(&self) -> bool {
+        self.sentinel_enabled.load(Ordering::SeqCst)
+    }
+
+    /// 仅更新内存开关标志；持久化由调用方写 `settings` 表完成。
+    pub fn set_sentinel_enabled(&self, on: bool) {
+        self.sentinel_enabled.store(on, Ordering::SeqCst);
+    }
+}
+
+/// 同步读取 settings 表单项（供非命令上下文复用，如 fs 路径校验、chat 工作区定位）。
+pub fn get_setting_sync(conn: &Connection, key: &str) -> Result<String, rusqlite::Error> {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        [key],
+        |r| r.get::<_, String>(0),
+    )
 }
 
 pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
         "PRAGMA foreign_keys = ON;
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA busy_timeout = 5000;
 
         CREATE TABLE IF NOT EXISTS projects (
             id TEXT PRIMARY KEY,
@@ -24,6 +67,8 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
             title TEXT NOT NULL,
+            target_date TEXT DEFAULT '',
+            phase_type TEXT DEFAULT 'phase',    -- phase | milestone | iteration
             sort_order INTEGER DEFAULT 0,
             created_at TEXT DEFAULT (datetime('now'))
         );
@@ -33,6 +78,7 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
             phase_id TEXT NOT NULL REFERENCES task_phases(id) ON DELETE CASCADE,
             title TEXT NOT NULL,
             status TEXT DEFAULT 'pending',
+            priority TEXT DEFAULT 'normal',     -- low | normal | high | urgent
             sort_order INTEGER DEFAULT 0
         );
 
@@ -44,6 +90,9 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
             start_date TEXT DEFAULT '',
             due_date TEXT DEFAULT '',
             completed INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'todo',          -- todo | in_progress | done | blocked | cancelled
+            priority TEXT DEFAULT 'normal',      -- low | normal | high | urgent
+            tags TEXT DEFAULT '[]',              -- JSON 数组字符串
             sort_order INTEGER DEFAULT 0
         );
 
@@ -57,14 +106,35 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
             sort_order INTEGER DEFAULT 0
         );
 
+        CREATE TABLE IF NOT EXISTS task_relations (
+            id TEXT PRIMARY KEY,
+            from_id TEXT NOT NULL REFERENCES task_subs(id) ON DELETE CASCADE,
+            to_id TEXT NOT NULL REFERENCES task_subs(id) ON DELETE CASCADE,
+            relation_type TEXT NOT NULL,         -- blocks | blocked_by | relates_to
+            UNIQUE(from_id, to_id, relation_type)
+        );
+
         CREATE TABLE IF NOT EXISTS skills (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
             excerpt TEXT DEFAULT '',
             tags TEXT DEFAULT '[]',
             file_path TEXT DEFAULT '',
+            category TEXT DEFAULT '_uncategorized',
+            sort_order INTEGER DEFAULT 0,
             updated_at TEXT DEFAULT (datetime('now'))
         );
+
+        CREATE TABLE IF NOT EXISTS skill_categories (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            color TEXT DEFAULT '',
+            sort_order INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_skills_category ON skills(category);
+        CREATE INDEX IF NOT EXISTS idx_skill_categories_sort ON skill_categories(sort_order);
 
         CREATE TABLE IF NOT EXISTS bookmarks (
             id TEXT PRIMARY KEY,
@@ -88,8 +158,226 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
         INSERT OR IGNORE INTO settings (key, value) VALUES ('workspace_root', '');
         INSERT OR IGNORE INTO settings (key, value) VALUES ('skills_root', '');
         INSERT OR IGNORE INTO settings (key, value) VALUES ('review_root', '');
+
+        CREATE INDEX IF NOT EXISTS idx_task_subs_main_id ON task_subs(main_id);
+        CREATE INDEX IF NOT EXISTS idx_task_subs_due_date ON task_subs(due_date);
+        CREATE INDEX IF NOT EXISTS idx_task_subs_completed ON task_subs(completed);
+        CREATE INDEX IF NOT EXISTS idx_task_mains_phase_id ON task_mains(phase_id);
+        CREATE INDEX IF NOT EXISTS idx_task_phases_project_id ON task_phases(project_id);
+        CREATE INDEX IF NOT EXISTS idx_kanban_cards_project_id ON kanban_cards(project_id);
+        CREATE INDEX IF NOT EXISTS idx_task_relations_from_id ON task_relations(from_id);
+        CREATE INDEX IF NOT EXISTS idx_task_relations_to_id ON task_relations(to_id);
+        CREATE INDEX IF NOT EXISTS idx_bookmarks_category ON bookmarks(category);
+
+        -- ── Dashboard (Apex Dashboard integration) ──────────
+        CREATE TABLE IF NOT EXISTS dashboard_sections (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            section_type TEXT NOT NULL DEFAULT 'memo',  -- memo | todo | projects | notes
+            sort_order INTEGER DEFAULT 0,
+            collapsed INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS dashboard_cards (
+            id TEXT PRIMARY KEY,
+            section_id TEXT NOT NULL REFERENCES dashboard_sections(id) ON DELETE CASCADE,
+            card_type TEXT NOT NULL DEFAULT 'memo',
+            content TEXT DEFAULT '{}',                   -- JSON: { text?, items?, file_refs?, project_filter? }
+            source_task_id TEXT DEFAULT '',              -- 关联 task_subs.id（todo 卡片可选）
+            gcol INTEGER DEFAULT 1,                      -- grid 列宽
+            grow INTEGER DEFAULT 1,                      -- grid 行高
+            sort_order INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS pomodoro_sessions (
+            id TEXT PRIMARY KEY,
+            activity TEXT DEFAULT 'focus',
+            task_sub_id TEXT DEFAULT '',                 -- 关联 task_subs.id
+            started_at TEXT NOT NULL,
+            duration_sec INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS reading_books (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            author TEXT DEFAULT '',
+            cover_url TEXT DEFAULT '',
+            total_pages INTEGER DEFAULT 0,
+            current_page INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS reading_sessions (
+            id TEXT PRIMARY KEY,
+            book_id TEXT NOT NULL REFERENCES reading_books(id) ON DELETE CASCADE,
+            started_at TEXT NOT NULL,
+            duration_sec INTEGER NOT NULL,
+            from_page INTEGER DEFAULT 0,
+            to_page INTEGER DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS countdowns (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            target_date TEXT NOT NULL,
+            source_project_id TEXT DEFAULT '',           -- 关联 projects.id
+            sort_order INTEGER DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS heatmap_records (
+            date TEXT PRIMARY KEY,
+            value REAL DEFAULT 0.0,
+            label TEXT DEFAULT ''
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_dashboard_cards_section_id ON dashboard_cards(section_id);
+        CREATE INDEX IF NOT EXISTS idx_pomodoro_sessions_started_at ON pomodoro_sessions(started_at);
+        CREATE INDEX IF NOT EXISTS idx_pomodoro_sessions_task_sub_id ON pomodoro_sessions(task_sub_id);
+        CREATE INDEX IF NOT EXISTS idx_reading_sessions_book_id ON reading_sessions(book_id);
+        CREATE INDEX IF NOT EXISTS idx_countdowns_source_project_id ON countdowns(source_project_id);
+
+        -- ── Agent / Sentinel (P0 AI 原生地基) ──
+        CREATE TABLE IF NOT EXISTS risk_findings (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            project_title TEXT DEFAULT '',
+            risk_type TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            title TEXT NOT NULL,
+            detail TEXT DEFAULT '',
+            task_id TEXT DEFAULT '',
+            created_at TEXT DEFAULT (datetime('now','localtime')),
+            dismissed INTEGER DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS agent_permissions (
+            tool_name TEXT PRIMARY KEY,
+            level TEXT NOT NULL DEFAULT 'suggest'   -- read_only | suggest | exec_confirm | exec_trusted | forbidden
+        );
+
+        -- ── FTS5 知识库（P1-4 本地全文检索）──
+        CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(
+            source_type,   -- 'project' | 'task' | 'note' | 'skill'
+            source_id,     -- 对应表主键
+            title,         -- 标题/名称
+            body,          -- 可检索正文
+            project_id,    -- 便于按项目过滤（可空）
+            tokenize='unicode61'
+        );
         ",
     )?;
+
+    // ── 容错迁移：为已存在的 skills 表补充新字段（CREATE TABLE IF NOT EXISTS 不会更新旧表结构）──
+    ensure_skills_schema(conn)?;
+    // ── 容错迁移：为已存在的 projects 任务表补充 v1.2 新字段 ──
+    ensure_projects_schema(conn)?;
+
+    // 确保「未分类」内置泳道存在
+    conn.execute(
+        "INSERT OR IGNORE INTO skill_categories (id, name, color, sort_order) VALUES ('_uncategorized', '未分类', '', 9999)",
+        [],
+    )?;
+
+    Ok(())
+}
+
+/// 检查并补全 skills 表的 category/sort_order 字段。
+/// 独立成 pub 函数，便于在命令层做兜底调用（防止 init_database 静默失败导致 schema 不一致）。
+pub fn ensure_skills_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let mut cols = conn.prepare("PRAGMA table_info(skills)")?;
+    let mut col_names: Vec<String> = Vec::new();
+    let q = cols.query_map([], |r| r.get::<_, String>(1))?;
+    for r in q.flatten() {
+        col_names.push(r);
+    }
+    drop(cols);
+    if !col_names.iter().any(|c| c == "category") {
+        conn.execute("ALTER TABLE skills ADD COLUMN category TEXT DEFAULT '_uncategorized'", [])?;
+    }
+    if !col_names.iter().any(|c| c == "sort_order") {
+        conn.execute("ALTER TABLE skills ADD COLUMN sort_order INTEGER DEFAULT 0", [])?;
+    }
+    Ok(())
+}
+
+/// 检查并补全项目任务表的 v1.2 新字段（priority / status / tags / target_date / phase_type）。
+/// 同时对旧数据做一次性迁移：task_subs.completed → status。
+/// CREATE TABLE IF NOT EXISTS 不会更新已存在旧表，故需显式 ALTER + 数据回填。
+pub fn ensure_projects_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    // 确保 task_relations 表存在（自包含迁移，不依赖主建表批处理）
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_relations (
+            id TEXT PRIMARY KEY,
+            from_id TEXT NOT NULL REFERENCES task_subs(id) ON DELETE CASCADE,
+            to_id TEXT NOT NULL REFERENCES task_subs(id) ON DELETE CASCADE,
+            relation_type TEXT NOT NULL,
+            UNIQUE(from_id, to_id, relation_type)
+        );",
+    )?;
+
+    // task_phases: target_date / phase_type
+    add_column_if_missing(conn, "task_phases", "target_date", "TEXT DEFAULT ''")?;
+    add_column_if_missing(conn, "task_phases", "phase_type", "TEXT DEFAULT 'phase'")?;
+
+    // task_mains: priority
+    add_column_if_missing(conn, "task_mains", "priority", "TEXT DEFAULT 'normal'")?;
+
+    // task_subs: status / priority / tags
+    add_column_if_missing(conn, "task_subs", "status", "TEXT DEFAULT 'todo'")?;
+    add_column_if_missing(conn, "task_subs", "priority", "TEXT DEFAULT 'normal'")?;
+    add_column_if_missing(conn, "task_subs", "tags", "TEXT DEFAULT '[]'")?;
+
+    // task_activity_log: 子任务关键字段变更时间线（P1-4）
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_activity_log (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES task_subs(id) ON DELETE CASCADE,
+            field TEXT NOT NULL,
+            old_value TEXT,
+            new_value TEXT,
+            changed_at TEXT DEFAULT (datetime('now'))
+        );",
+    )?;
+    // P0-3 审计：actor 区分人工 / Agent 改动（默认 'user'，代执行时落 'agent'）
+    add_column_if_missing(conn, "task_activity_log", "actor", "TEXT DEFAULT 'user'")?;
+
+    // 旧数据迁移：completed=1 → status='done'，completed=0 → status='todo'
+    // 仅对已为默认 'todo' 的行回填，避免覆盖已显式设置的值
+    conn.execute(
+        "UPDATE task_subs SET status='done' WHERE completed=1 AND status='todo'",
+        [],
+    )?;
+    conn.execute(
+        "UPDATE task_subs SET status='todo' WHERE completed=0 AND status='todo'",
+        [],
+    )?;
+
+    Ok(())
+}
+
+/// 通用辅助：若某表缺某列则用 ALTER 补充。
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), rusqlite::Error> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let mut has = false;
+    let q = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    for row in q.flatten() {
+        if row == column {
+            has = true;
+            break;
+        }
+    }
+    drop(stmt);
+    if !has {
+        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])?;
+    }
     Ok(())
 }
 
@@ -136,22 +424,28 @@ mod tests {
 
         // Read
         let (title, progress): (String, f64) = conn
-            .query_row("SELECT title, progress FROM projects WHERE id='p1'", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+            .query_row(
+                "SELECT title, progress FROM projects WHERE id='p1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .unwrap();
         assert_eq!(title, "Test Project");
         assert_eq!(progress, 0.0);
 
         // Update
-        conn.execute("UPDATE projects SET progress=50.0 WHERE id='p1'", []).unwrap();
+        conn.execute("UPDATE projects SET progress=50.0 WHERE id='p1'", [])
+            .unwrap();
         let progress: f64 = conn
-            .query_row("SELECT progress FROM projects WHERE id='p1'", [], |row| row.get(0))
+            .query_row("SELECT progress FROM projects WHERE id='p1'", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert!((progress - 50.0).abs() < 0.001);
 
         // Delete
-        conn.execute("DELETE FROM projects WHERE id='p1'", []).unwrap();
+        conn.execute("DELETE FROM projects WHERE id='p1'", [])
+            .unwrap();
         let count: i32 = conn
             .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
             .unwrap();
@@ -162,30 +456,55 @@ mod tests {
     fn test_task_phase_main_sub_relation() {
         let conn = setup_test_db();
         // Insert project
-        conn.execute("INSERT INTO projects (id, title) VALUES ('p1', 'Project')", []).unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, title) VALUES ('p1', 'Project')",
+            [],
+        )
+        .unwrap();
         // Insert phase
         conn.execute("INSERT INTO task_phases (id, project_id, title, sort_order) VALUES ('ph1', 'p1', 'Phase 1', 0)", []).unwrap();
         // Insert main task
         conn.execute("INSERT INTO task_mains (id, phase_id, title, status) VALUES ('m1', 'ph1', 'Main Task', 'pending')", []).unwrap();
         // Insert sub tasks
-        conn.execute("INSERT INTO task_subs (id, main_id, title, completed) VALUES ('s1', 'm1', 'Sub 1', 0)", []).unwrap();
-        conn.execute("INSERT INTO task_subs (id, main_id, title, completed) VALUES ('s2', 'm1', 'Sub 2', 1)", []).unwrap();
+        conn.execute(
+            "INSERT INTO task_subs (id, main_id, title, completed) VALUES ('s1', 'm1', 'Sub 1', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_subs (id, main_id, title, completed) VALUES ('s2', 'm1', 'Sub 2', 1)",
+            [],
+        )
+        .unwrap();
 
         // Verify data
         let phase_count: i32 = conn
-            .query_row("SELECT COUNT(*) FROM task_phases WHERE project_id='p1'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM task_phases WHERE project_id='p1'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(phase_count, 1);
 
         let sub_done: i32 = conn
-            .query_row("SELECT COUNT(*) FROM task_subs WHERE main_id='m1' AND completed=1", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM task_subs WHERE main_id='m1' AND completed=1",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(sub_done, 1);
 
         // Cascade delete should work
-        conn.execute("DELETE FROM task_phases WHERE id='ph1'", []).unwrap();
+        conn.execute("DELETE FROM task_phases WHERE id='ph1'", [])
+            .unwrap();
         let main_count: i32 = conn
-            .query_row("SELECT COUNT(*) FROM task_mains WHERE phase_id='ph1'", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM task_mains WHERE phase_id='ph1'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(main_count, 0);
     }
@@ -194,17 +513,87 @@ mod tests {
     fn test_settings_kv() {
         let conn = setup_test_db();
         // Insert
-        conn.execute("INSERT INTO settings (key, value) VALUES ('theme', 'dark')", []).unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('theme', 'dark')",
+            [],
+        )
+        .unwrap();
         // Read
         let val: String = conn
-            .query_row("SELECT value FROM settings WHERE key='theme'", [], |row| row.get(0))
+            .query_row("SELECT value FROM settings WHERE key='theme'", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(val, "dark");
         // Upsert
         conn.execute("INSERT INTO settings (key, value) VALUES ('theme', 'light') ON CONFLICT(key) DO UPDATE SET value='light'", []).unwrap();
         let val: String = conn
-            .query_row("SELECT value FROM settings WHERE key='theme'", [], |row| row.get(0))
+            .query_row("SELECT value FROM settings WHERE key='theme'", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(val, "light");
+    }
+
+    /// v1.2 迁移：模拟「旧版数据库」（缺新列、无 task_relations 表），
+    /// 插入 completed=1 的旧数据后调用 ensure_projects_schema，
+    /// 应补全新列、创建 task_relations，并把 completed=1 → status='done'。
+    #[test]
+    fn test_projects_schema_v12_migration() {
+        let conn = Connection::open_in_memory().unwrap();
+
+        // 旧版 schema（无 status/priority/tags/target_date/phase_type，无 task_relations）
+        conn.execute_batch(
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+             CREATE TABLE task_phases (id TEXT PRIMARY KEY, project_id TEXT, title TEXT NOT NULL, sort_order INTEGER DEFAULT 0);
+             CREATE TABLE task_mains (id TEXT PRIMARY KEY, phase_id TEXT, title TEXT NOT NULL, status TEXT DEFAULT 'pending', sort_order INTEGER DEFAULT 0);
+             CREATE TABLE task_subs (id TEXT PRIMARY KEY, main_id TEXT, title TEXT NOT NULL, completed INTEGER DEFAULT 0, sort_order INTEGER DEFAULT 0);",
+        )
+        .unwrap();
+
+        // 旧数据
+        conn.execute("INSERT INTO projects (id, title) VALUES ('p1', 'Project')", []).unwrap();
+        conn.execute("INSERT INTO task_phases (id, project_id, title, sort_order) VALUES ('ph1', 'p1', 'Phase 1', 0)", []).unwrap();
+        conn.execute("INSERT INTO task_mains (id, phase_id, title, status) VALUES ('m1', 'ph1', 'Main', 'pending')", []).unwrap();
+        conn.execute("INSERT INTO task_subs (id, main_id, title, completed) VALUES ('s1', 'm1', 'Done sub', 1)", []).unwrap();
+        conn.execute("INSERT INTO task_subs (id, main_id, title, completed) VALUES ('s2', 'm1', 'Todo sub', 0)", []).unwrap();
+
+        // 执行迁移
+        ensure_projects_schema(&conn).unwrap();
+
+        // 验证新列存在
+        let cols = |table: &str| -> Vec<String> {
+            let sql = format!("PRAGMA table_info({table})");
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1)).unwrap();
+            rows.flatten().collect()
+        };
+        let sub_cols = cols("task_subs");
+        assert!(sub_cols.iter().any(|c| c == "status"));
+        assert!(sub_cols.iter().any(|c| c == "priority"));
+        assert!(sub_cols.iter().any(|c| c == "tags"));
+        assert!(cols("task_mains").iter().any(|c| c == "priority"));
+        assert!(cols("task_phases").iter().any(|c| c == "target_date"));
+        assert!(cols("task_phases").iter().any(|c| c == "phase_type"));
+
+        // 验证 task_relations 表已创建
+        let has_rel: i32 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='task_relations'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_rel, 1);
+
+        // 验证旧数据迁移：completed=1 → status='done'
+        let s1_status: String = conn
+            .query_row("SELECT status FROM task_subs WHERE id='s1'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(s1_status, "done");
+        let s2_status: String = conn
+            .query_row("SELECT status FROM task_subs WHERE id='s2'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(s2_status, "todo");
     }
 }

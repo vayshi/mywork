@@ -1,0 +1,8 @@
+# Personal OS Cargo Configuration
+# Uses MSVC link.exe directly (full path to avoid Git Bash's /usr/bin/link.exe)
+
+[target.x86_64-pc-windows-msvc]
+linker = "C:\\BuildTools\\VC\\Tools\\MSVC\\14.44.35207\\bin\\Hostx64\\x64\\link.exe"
+
+[registries]
+crates-io = { protocol = "sparse" }

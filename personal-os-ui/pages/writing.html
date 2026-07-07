@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>写作室 - Personal OS</title>
+    <style id="theme-vars">
+/* ── Personal OS Design System ────────────────────────── */
+
+:root {
+  --bg:      oklch(97% 0.008 100);
+  --surface: oklch(100% 0 0);
+  --fg:      oklch(20% 0.022 100);
+  --muted:   oklch(55% 0.015 100);
+  --border:  oklch(88% 0.012 100);
+  --accent:  oklch(65% 0.09 130);
+  --success: oklch(70% 0.12 150);
+  --warning: oklch(70% 0.14 75);
+  --error:   oklch(60% 0.15 25);
+  --info:    oklch(62% 0.12 240);
+}
+
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.1/dist/index.global.js"></script>
+    <script src="https://unpkg.com/lucide@1.8.0/dist/umd/lucide.min.js"></script>
+    <style type="text/tailwindcss">
+  @theme inline {
+    --color-muted: var(--muted);
+    --color-accent: var(--accent);
+    --color-border: var(--border);
+    --color-background: var(--bg);
+    --color-foreground: var(--fg);
+  }
+  @layer base {
+    body { background: var(--bg); color: var(--fg); }
+    td, th { @apply break-words; word-break: break-all; word-break: auto-phrase; }
+    th { @apply whitespace-nowrap; }
+  }
+    </style>
+    <style>
+      .no-scrollbar::-webkit-scrollbar { display: none; }
+      .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      [data-icon] {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        -webkit-mask-size: contain;
+        mask-size: contain;
+        -webkit-mask-repeat: no-repeat;
+        mask-repeat: no-repeat;
+        -webkit-mask-position: center;
+        mask-position: center;
+        background-color: currentColor;
+      }
+    </style>
+</head>
+<body>
+    <div class="app">
+        <!-- Sidebar -->
+        <aside class="sidebar">
+            <div class="sidebar-brand">
+                <div class="brand-logo">&lt;/&gt;</div>
+                <div class="brand-text"><h1>Personal OS</h1><p>Local-First Workspace</p></div>
+            </div>
+            <nav class="sidebar-nav">
+                <div class="nav-section-title">WORKSPACE</div>
+                <a class="nav-item" href="#" data-dom-id="nav-projects"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg><span>项目计划</span></a>
+                <a class="nav-item" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span>Skill 管理</span></a>
+                <a class="nav-item active" href="#" data-dom-id="nav-writing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span>写作室</span></a>
+                <a class="nav-item" href="#" data-dom-id="nav-docs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span>在线文档</span></a>
+                <a class="nav-item" href="#" data-dom-id="nav-review"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg><span>每日复盘</span></a>
+                <div class="nav-section-title">SYSTEM</div>
+                <a class="nav-item" href="#" data-dom-id="nav-settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.82 1.18V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>环境设置</span></a>
+            </nav>
+            <!-- Chat -->
+            <div class="sidebar-chat">
+                <div class="chat-header"><div class="chat-pulse"></div><span>AI CHAT</span></div>
+                <div class="chat-messages">
+                    <div class="chat-msg ai">Ready. Type a command...</div>
+                    <div class="chat-msg user">open daily-review</div>
+                </div>
+                <div class="chat-input"><input type="text" placeholder="Type a message..."></div>
+            </div>
+        </aside>
+
+        <!-- Main -->
+        <div class="main">
+            <div class="topbar">
+                <span class="topbar-file-name">daily-review-2026-07-05.md</span>
+                <button class="network-btn"><span class="network-dot"></span>网络正常</button>
+            </div>
+
+            <!-- Split View -->
+            <div class="split-view">
+                <!-- File Tree -->
+                <div class="file-tree-panel">
+                    <div class="file-tree-header">
+                        <span class="file-tree-title">Explorer</span>
+                        <button class="btn-new-file" title="新建文件"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+                    </div>
+                    <div class="file-tree-body">
+                        <div class="tree-item" data-depth="0"><span class="tree-icon folder"></span><span class="tree-name">workspace</span></div>
+                        <div class="tree-item" data-depth="1"><span class="tree-icon folder"></span><span class="tree-name">reviews/</span></div>
+                        <div class="tree-item active" data-depth="2"><span class="tree-icon file"></span><span class="tree-name">daily-review-2026-07-05.md</span></div>
+                        <div class="tree-item" data-depth="2"><span class="tree-icon file"></span><span class="tree-name">daily-review-2026-07-04.md</span></div>
+                        <div class="tree-item" data-depth="2"><span class="tree-icon file"></span><span class="tree-name">weekly-summary.md</span></div>
+                        <div class="tree-item" data-depth="1"><span class="tree-icon folder"></span><span class="tree-name">notes/</span></div>
+                        <div class="tree-item" data-depth="2"><span class="tree-icon file"></span><span class="tree-name">architecture-decisions.md</span></div>
+                        <div class="tree-item" data-depth="2"><span class="tree-icon file"></span><span class="tree-name">reading-list.md</span></div>
+                        <div class="tree-item" data-depth="1"><span class="tree-icon file"></span><span class="tree-name">README.md</span></div>
+                    </div>
+                </div>
+
+                <!-- Editor -->
+                <div class="editor-panel">
+                    <div class="editor-toolbar">
+                        <button class="toolbar-btn" title="加粗"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/><path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/></svg></button>
+                        <button class="toolbar-btn" title="斜体"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="4" x2="10" y2="4"/><line x1="14" y1="20" x2="5" y2="20"/><line x1="15" y1="4" x2="9" y2="20"/></svg></button>
+                        <button class="toolbar-btn" title="链接"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></button>
+                        <div class="toolbar-divider"></div>
+                        <button class="toolbar-btn" title="代码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></button>
+                        <button class="toolbar-btn" title="列表"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></button>
+                        <div class="toolbar-divider"></div>
+                        <button class="toolbar-btn" title="标题"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17 12l3-2v8"/></svg></button>
+                        <div class="toolbar-spacer"></div>
+                        <button class="btn-save"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>保存</button>
+                    </div>
+                    <div class="editor-area">
+                        <div class="line-numbers">1&#10;2&#10;3&#10;4&#10;5&#10;6&#10;7&#10;8&#10;9&#10;10&#10;11&#10;12&#10;13&#10;14&#10;15&#10;16&#10;17&#10;18&#10;19&#10;20</div>
+                        <div class="editor-content"><span class="md-h1"># 每日复盘 - 2026-07-05</span>
+<span class="md-h2">## 今日完成</span>
+<span class="md-li">- </span><span class="md-text">完成前端组件重构 </span><span class="md-dur">(3h)</span>
+<span class="md-li">- </span><span class="md-text">修复 5 个 P2 级 bug </span><span class="md-dur">(2h)</span>
+<span class="md-li">- </span><span class="md-text">Code Review 2 个 PR </span><span class="md-dur">(1h)</span>
+<span class="md-h2">## 明日计划</span>
+<span class="md-li">- </span><span class="md-text">开始数据库迁移方案设计</span>
+<span class="md-li">- </span><span class="md-text">编写 API 接口文档</span>
+<span class="md-h2">## 思考与总结</span>
+<span class="md-text">组件重构后性能提升约 30%，主要收益来自</span>
+<span class="md-bold">**减少不必要的重渲染**</span><span class="md-text">。后续可</span>
+<span class="md-text">考虑引入虚拟列表优化长列表场景。</span></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <style>
+        /* Reset */
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body { height: 100%; overflow: hidden; }
+        body { font-family: var(--font-body); background: var(--bg); color: var(--fg); line-height: 1.5; -webkit-font-smoothing: antialiased; }
+        button { cursor: pointer; font-family: inherit; border: none; background: none; }
+        input { font-family: inherit; }
+
+        /* Layout */
+        .app { display: flex; width: 1440px; height: 900px; margin: 0 auto; overflow: hidden; background: var(--bg); }
+
+        /* Sidebar */
+        .sidebar { width: 240px; min-width: 240px; height: 100%; display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--border); }
+        .sidebar-brand { display: flex; align-items: center; gap: 10px; padding: 20px 16px 16px; }
+        .brand-logo { width: 36px; height: 36px; border-radius: var(--radius); background: linear-gradient(135deg, var(--accent), var(--accent-hover)); display: flex; align-items: center; justify-content: center; color: var(--surface); font-family: var(--font-mono); font-size: 13px; font-weight: 700; flex-shrink: 0; }
+        .brand-text h1 { font-size: 15px; font-weight: 700; color: var(--fg); line-height: 1.2; }
+        .brand-text p { font-size: 11px; color: var(--muted); line-height: 1.3; }
+        .sidebar-nav { flex: 1; overflow-y: auto; padding: 8px 0; }
+        .nav-section-title { font-size: 10px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; padding: 12px 16px 6px; }
+        .nav-item { display: flex; align-items: center; gap: 10px; padding: 8px 16px 8px 19px; font-size: 13px; color: var(--muted); text-decoration: none; cursor: pointer; position: relative; transition: color 0.12s, background 0.12s; }
+        .nav-item:hover { color: var(--fg); background: var(--fg-soft); }
+        .nav-item.active { color: var(--accent); font-weight: 600; }
+        .nav-item.active::before { content: ''; position: absolute; left: 0; top: 4px; bottom: 4px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+        .nav-item svg { width: 16px; height: 16px; flex-shrink: 0; }
+
+        /* Chat */
+        .sidebar-chat { border-top: 1px solid var(--border); display: flex; flex-direction: column; }
+        .chat-header { display: flex; align-items: center; gap: 8px; padding: 10px 16px 8px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+        .chat-pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+        .chat-messages { flex: 1; overflow-y: auto; padding: 4px 16px; display: flex; flex-direction: column; gap: 6px; }
+        .chat-msg { font-size: 12px; line-height: 1.5; padding: 6px 10px; border-radius: var(--radius); max-width: 95%; word-break: break-word; }
+        .chat-msg.ai { background: var(--fg-soft); color: var(--fg); align-self: flex-start; }
+        .chat-msg.user { background: var(--accent-soft); color: var(--accent-muted); align-self: flex-end; }
+        .chat-input { padding: 8px 12px; }
+        .chat-input input { width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 12px; color: var(--fg); background: var(--bg); outline: none; }
+        .chat-input input::placeholder { color: var(--muted); }
+        .chat-input input:focus { border-color: var(--accent); }
+
+        /* Main */
+        .main { flex: 1; display: flex; flex-direction: column; height: 100%; overflow: hidden; }
+        .topbar { display: flex; align-items: center; justify-content: space-between; padding: 12px 24px; border-bottom: 1px solid var(--border); background: var(--surface); }
+        .topbar-file-name { font-family: var(--font-mono); font-size: 13px; font-weight: 500; color: var(--accent); }
+        .network-btn { display: flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: var(--radius); background: var(--bg); border: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+        .network-btn:hover { background: var(--fg-soft); }
+        .network-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); box-shadow: 0 0 6px var(--success); }
+
+        /* Split View */
+        .split-view { flex: 1; display: flex; margin: 16px; border-radius: var(--radius-xl); box-shadow: var(--shadow-sm); border: 1px solid var(--border); overflow: hidden; background: var(--surface); }
+        .file-tree-panel { width: 260px; min-width: 260px; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg); }
+        .file-tree-header { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+        .file-tree-title { font-size: 11px; font-weight: 600; color: var(--muted); font-family: var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
+        .btn-new-file { width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--radius); color: var(--muted); }
+        .btn-new-file:hover { background: var(--accent-soft); color: var(--accent); }
+        .file-tree-body { flex: 1; overflow-y: auto; padding: 8px 0; }
+        .tree-item { display: flex; align-items: center; gap: 8px; padding: 5px 14px; font-size: 13px; cursor: pointer; position: relative; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
+        .tree-item:hover { background: var(--fg-hover); }
+        .tree-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+        .tree-item.active::before { content: ''; position: absolute; left: 0; top: 4px; bottom: 4px; width: 3px; background: var(--accent); border-radius: 0 3px 3px 0; }
+        .tree-icon.folder { width: 10px; height: 8px; border-radius: 2px; background: var(--accent-muted); flex-shrink: 0; }
+        .tree-icon.file { width: 7px; height: 7px; border-radius: 50%; background: var(--border); flex-shrink: 0; }
+        .tree-item.active .tree-icon.file { background: var(--accent); }
+        .tree-name { overflow: hidden; text-overflow: ellipsis; }
+        .tree-item[data-depth="0"] { padding-left: 14px; }
+        .tree-item[data-depth="1"] { padding-left: 32px; }
+        .tree-item[data-depth="2"] { padding-left: 50px; }
+
+        /* Editor */
+        .editor-panel { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+        .editor-toolbar { display: flex; align-items: center; gap: 4px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
+        .toolbar-btn { width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--radius); color: var(--muted); }
+        .toolbar-btn:hover { background: var(--accent-soft); color: var(--accent); }
+        .toolbar-divider { width: 1px; height: 18px; background: var(--border); margin: 0 6px; }
+        .toolbar-spacer { flex: 1; }
+        .btn-save { display: inline-flex; align-items: center; gap: 6px; padding: 6px 16px; border-radius: var(--radius); background: linear-gradient(135deg, var(--accent), var(--accent-hover)); color: var(--surface); font-size: 12px; font-weight: 600; box-shadow: var(--shadow-accent); }
+        .btn-save:hover { transform: translateY(-1px); box-shadow: 0 4px 12px oklch(0% 0 0 / 0.08), var(--shadow-accent); }
+        .editor-area { flex: 1; display: flex; overflow-y: auto; background: var(--surface); }
+        .line-numbers { padding: 16px 12px 16px 16px; text-align: right; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: var(--muted); opacity: 0.5; user-select: none; border-right: 1px solid var(--border); min-width: 44px; }
+        .editor-content { flex: 1; padding: 16px 20px; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: var(--fg); white-space: pre; }
+        .md-h1 { color: var(--accent); font-weight: 700; }
+        .md-h2 { color: var(--fg); font-weight: 600; }
+        .md-li { color: var(--muted); }
+        .md-text { color: var(--fg); }
+        .md-bold { font-weight: 700; color: var(--fg); }
+        .md-dur { color: var(--accent-muted); font-style: italic; }
+    </style>
+</body>
+</html>

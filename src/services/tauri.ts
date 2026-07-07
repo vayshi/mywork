@@ -4,15 +4,32 @@ import type {
   TaskPhase,
   TaskMain,
   TaskSub,
+  TaskRelation,
   KanbanCard,
   Skill,
+  SkillCategory,
   Bookmark,
-  Review,
   FsEntry,
+  DashboardSection,
+  DashboardCard,
+  DashboardSectionType,
+  DashboardCardType,
+  PomodoroSession,
+  Countdown,
+  HeatmapRecord,
+  WeekTaskItem,
+  SelectableSub,
+  FocusSeconds,
+  DueTask,
+  TaskActivity,
+  CompletionTrendPoint,
+  HealthScore,
+  RiskFinding,
+  AgentPermission,
+  ConciergePlan,
+  PlanSelection,
+  KbHit,
 } from '@/types';
-
-// ── Greet (IPC handshake) ──────────────────────────
-export const greet = (name: string) => invoke<string>('greet', { name });
 
 // ═════════════════════════════════════════════════════
 // PROJECTS
@@ -21,8 +38,6 @@ export const greet = (name: string) => invoke<string>('greet', { name });
 export const getProjects = () => invoke<Project[]>('get_projects');
 export const createProject = (title: string, description: string, owner: string, due_date: string) =>
   invoke<Project>('create_project', { title, description, owner, dueDate: due_date });
-export const updateProject = (id: string, title: string, description: string, owner: string, due_date: string, progress: number) =>
-  invoke<void>('update_project', { id, title, description, owner, dueDate: due_date, progress });
 export const deleteProject = (id: string) => invoke<void>('delete_project', { id });
 export const getProjectProgress = (projectId: string) => invoke<number>('get_project_progress', { projectId });
 
@@ -44,9 +59,10 @@ export const globalSearch = (query: string) => invoke<GlobalSearchHit[]>('global
 // ═════════════════════════════════════════════════════
 
 export const getPhases = (projectId: string) => invoke<TaskPhase[]>('get_phases', { projectId });
-export const createPhase = (projectId: string, title: string) =>
-  invoke<TaskPhase>('create_phase', { projectId, title });
-export const updatePhase = (id: string, title: string) => invoke<void>('update_phase', { id, title });
+export const createPhase = (projectId: string, title: string, targetDate?: string, phaseType?: string) =>
+  invoke<TaskPhase>('create_phase', { projectId, title, targetDate, phaseType });
+export const updatePhase = (id: string, title: string, targetDate?: string, phaseType?: string) =>
+  invoke<void>('update_phase', { id, title, targetDate, phaseType });
 export const deletePhase = (id: string) => invoke<void>('delete_phase', { id });
 
 // ═════════════════════════════════════════════════════
@@ -54,10 +70,10 @@ export const deletePhase = (id: string) => invoke<void>('delete_phase', { id });
 // ═════════════════════════════════════════════════════
 
 export const getTaskMains = (phaseId: string) => invoke<TaskMain[]>('get_task_mains', { phaseId });
-export const createTaskMain = (phaseId: string, title: string) =>
-  invoke<TaskMain>('create_task_main', { phaseId, title });
-export const updateTaskMain = (id: string, title: string, status: string) =>
-  invoke<void>('update_task_main', { id, title, status });
+export const createTaskMain = (phaseId: string, title: string, priority?: string) =>
+  invoke<TaskMain>('create_task_main', { phaseId, title, priority });
+export const updateTaskMain = (id: string, title: string, status: string, priority?: string) =>
+  invoke<void>('update_task_main', { id, title, status, priority });
 export const deleteTaskMain = (id: string) => invoke<void>('delete_task_main', { id });
 
 // ═════════════════════════════════════════════════════
@@ -71,19 +87,45 @@ export const createTaskSub = (
   assignee: string,
   startDate: string,
   dueDate: string,
-) => invoke<TaskSub>('create_task_sub', { mainId, title, assignee, startDate, dueDate });
+  priority?: string,
+  status?: string,
+  tags?: string,
+) => invoke<TaskSub>('create_task_sub', { mainId, title, assignee, startDate, dueDate, priority, status, tags });
 export const toggleTaskSub = (id: string) => invoke<boolean>('toggle_task_sub', { id });
-export const updateTaskSub = (id: string, title: string, assignee: string, startDate: string, dueDate: string) =>
-  invoke<void>('update_task_sub', { id, title, assignee, startDate, dueDate });
+export const updateTaskSub = (
+  id: string,
+  title: string,
+  assignee: string,
+  startDate: string,
+  dueDate: string,
+  priority?: string,
+  status?: string,
+  tags?: string,
+) => invoke<void>('update_task_sub', { id, title, assignee, startDate, dueDate, priority, status, tags });
 export const deleteTaskSub = (id: string) => invoke<void>('delete_task_sub', { id });
+export const bulkToggleTaskSubs = (mainId: string, completed: boolean) =>
+  invoke<void>('bulk_toggle_task_subs', { mainId, completed });
+export const moveTaskSub = (id: string, direction: 'up' | 'down') =>
+  invoke<void>('move_task_sub', { id, direction });
+export const getTaskRelations = (taskId: string) => invoke<TaskRelation[]>('get_task_relations', { taskId });
+export const createTaskRelation = (fromId: string, toId: string, relationType: string) =>
+  invoke<void>('create_task_relation', { fromId, toId, relationType });
+export const deleteTaskRelation = (id: string) => invoke<void>('delete_task_relation', { id });
+export const getGanttData = (projectId: string) =>
+  invoke<{ phases: TaskPhase[]; mains: TaskMain[]; subs: TaskSub[]; relations: TaskRelation[] }>('get_gantt_data', { projectId });
 
 // ═════════════════════════════════════════════════════
 // KANBAN
 // ═════════════════════════════════════════════════════
 
 export const getKanbanCards = (projectId: string) => invoke<KanbanCard[]>('get_kanban_cards', { projectId });
-export const createKanbanCard = (projectId: string, columnType: string, title: string, tags: string) =>
-  invoke<KanbanCard>('create_kanban_card', { projectId, columnType, title, tags });
+export const createKanbanCard = (
+  projectId: string,
+  columnType: string,
+  title: string,
+  tags: string,
+  sourceTaskId?: string,
+) => invoke<KanbanCard>('create_kanban_card', { projectId, columnType, title, tags, sourceTaskId });
 export const moveKanbanCard = (id: string, newColumn: string) =>
   invoke<void>('move_kanban_card', { id, newColumn });
 export const deleteKanbanCard = (id: string) => invoke<void>('delete_kanban_card', { id });
@@ -93,10 +135,22 @@ export const deleteKanbanCard = (id: string) => invoke<void>('delete_kanban_card
 // ═════════════════════════════════════════════════════
 
 export const getSkills = () => invoke<Skill[]>('get_skills');
-export const upsertSkill = (id: string, title: string, excerpt: string, tags: string, filePath: string) =>
-  invoke<void>('upsert_skill', { id, title, excerpt, tags, filePath });
 export const scanSkillsDirectory = (dirPath: string) => invoke<Skill[]>('scan_skills_directory', { dirPath });
-export const gitCloneSkills = (url: string, targetDir: string) => invoke<string>('git_clone_skills', { url, targetDir });
+export const translateSkillExcerpts = () => invoke<number>('translate_skill_excerpts');
+
+// ── Skill Categories ──
+export const getSkillCategories = () => invoke<SkillCategory[]>('get_skill_categories');
+export const createSkillCategory = (name: string, color: string) =>
+  invoke<SkillCategory>('create_skill_category', { name, color });
+export const updateSkillCategory = (id: string, name?: string, color?: string) =>
+  invoke<void>('update_skill_category', { id, name, color });
+export const deleteSkillCategory = (id: string) =>
+  invoke<void>('delete_skill_category', { id });
+export const moveSkillCategory = (skillId: string, newCategoryId: string, newSortOrder: number) =>
+  invoke<void>('move_skill_category', { skillId, newCategoryId, newSortOrder });
+export const reorderSkillCategories = (ids: string[]) =>
+  invoke<void>('reorder_skill_categories', { ids });
+export const debugSkillsState = () => invoke<string>('debug_skills_state');
 
 // ═════════════════════════════════════════════════════
 // BOOKMARKS
@@ -114,9 +168,6 @@ export const openExternalUrl = (url: string) => invoke<void>('open_external_url'
 // REVIEWS
 // ═════════════════════════════════════════════════════
 
-export const getReviews = () => invoke<Review[]>('get_reviews');
-export const upsertReview = (date: string, filePath: string, templateUsed: string) =>
-  invoke<void>('upsert_review', { date, filePath, templateUsed });
 export const generateDailyReview = (reviewRoot: string) =>
   invoke<string>('generate_daily_review', { reviewRoot });
 
@@ -155,16 +206,23 @@ export const gitCommitPush = (repoPath: string, message: string) =>
 // CHAT / AI AGENT
 // ═════════════════════════════════════════════════════
 
-export interface AppContext {
-  active_module: string;
-  active_file: string | null;
-  active_project: string | null;
-  git_branch: string | null;
-  platform: string;
-}
-
-export const getContext = () => invoke<AppContext>('get_context');
 export const chatExecute = (message: string) => invoke<void>('chat_execute', { message });
+
+// ═══════════════════════════════════════
+// CONCIERGE & KNOWLEDGE (P1 AI 原生最小闭环)
+// ═══════════════════════════════════════
+
+/** 自然语言生成结构化计划（不写库）。 */
+export const conciergePlan = (nl: string) =>
+  invoke<ConciergePlan>('concierge_plan', { nl });
+/** 把计划落库为项目（可选部分采纳）。 */
+export const createProjectFromPlan = (plan: ConciergePlan, selected?: PlanSelection) =>
+  invoke<Project>('create_project_from_plan', { plan, selected });
+/** 全量重建 FTS5 知识库索引，返回写入行数。 */
+export const rebuildKbIndex = () => invoke<number>('rebuild_kb_index');
+/** FTS5 全文检索，返回命中列表。 */
+export const searchKb = (query: string, limit?: number) =>
+  invoke<KbHit[]>('search_kb', { query, limit });
 
 // ═════════════════════════════════════════════════════
 // FILESYSTEM
@@ -179,18 +237,163 @@ export const createDirectory = (path: string) => invoke<void>('create_directory'
 export const deleteFileOrDir = (path: string) => invoke<void>('delete_file', { path });
 export const renameFile = (oldPath: string, newPath: string) =>
   invoke<void>('rename_file', { oldPath, newPath });
-export const parseFrontmatter = (content: string) =>
-  invoke<[string, string]>('parse_frontmatter', { content });
-export const getAppDataDir = () => invoke<string>('get_app_data_dir');
 
 // ═════════════════════════════════════════════════════
-// BACKLINKS
+// DASHBOARD — SECTIONS
 // ═════════════════════════════════════════════════════
 
-export interface Backlink {
-  source_file: string;
-  context: string;
-}
+export const getDashboardSections = () => invoke<DashboardSection[]>('get_dashboard_sections');
+export const createDashboardSection = (title: string, sectionType: DashboardSectionType) =>
+  invoke<DashboardSection>('create_dashboard_section', { title, sectionType });
+export const updateDashboardSection = (
+  id: string,
+  payload: { title?: string; sectionType?: DashboardSectionType; collapsed?: boolean },
+) =>
+  invoke<void>('update_dashboard_section', {
+    id,
+    title: payload.title,
+    sectionType: payload.sectionType,
+    collapsed: payload.collapsed,
+  });
+export const deleteDashboardSection = (id: string) =>
+  invoke<void>('delete_dashboard_section', { id });
+export const reorderDashboardSections = (ids: string[]) =>
+  invoke<void>('reorder_dashboard_sections', { ids });
 
-export const findBacklinks = (pageName: string, workspaceRoot: string) =>
-  invoke<Backlink[]>('find_backlinks', { pageName, workspaceRoot });
+// ═════════════════════════════════════════════════════
+// DASHBOARD — CARDS
+// ═════════════════════════════════════════════════════
+
+export const getDashboardCards = (sectionId: string) =>
+  invoke<DashboardCard[]>('get_dashboard_cards', { sectionId });
+export const createDashboardCard = (
+  sectionId: string,
+  cardType: DashboardCardType,
+  content: string,
+  sourceTaskId?: string,
+  gcol?: number,
+  grow?: number,
+) =>
+  invoke<DashboardCard>('create_dashboard_card', {
+    sectionId,
+    cardType,
+    content,
+    sourceTaskId,
+    gcol,
+    grow,
+  });
+export const updateDashboardCard = (
+  id: string,
+  payload: {
+    cardType?: DashboardCardType;
+    content?: string;
+    sourceTaskId?: string;
+    gcol?: number;
+    grow?: number;
+  },
+) =>
+  invoke<void>('update_dashboard_card', {
+    id,
+    cardType: payload.cardType,
+    content: payload.content,
+    sourceTaskId: payload.sourceTaskId,
+    gcol: payload.gcol,
+    grow: payload.grow,
+  });
+export const deleteDashboardCard = (id: string) =>
+  invoke<void>('delete_dashboard_card', { id });
+export const reorderDashboardCards = (ids: string[]) =>
+  invoke<void>('reorder_dashboard_cards', { ids });
+
+// ═════════════════════════════════════════════════════
+// DASHBOARD — POMODORO
+// ═════════════════════════════════════════════════════
+
+export const completePomodoro = (
+  activity: string,
+  taskSubId: string | null,
+  startedAt: string,
+  durationSec: number,
+) =>
+  invoke<PomodoroSession>('complete_pomodoro', {
+    activity,
+    taskSubId,
+    startedAt,
+    durationSec,
+  });
+export const getPomodoroToday = () => invoke<PomodoroSession[]>('get_pomodoro_today');
+export const getPomodoroStats = () => invoke<[number, number]>('get_pomodoro_stats');
+
+/** List subtasks that can be linked to a pomodoro session (optionally scoped to a project). */
+export const getSelectableTaskSubs = (projectId?: string) =>
+  invoke<SelectableSub[]>('get_selectable_task_subs', { projectId: projectId ?? null });
+
+/** Aggregate focus seconds per subtask for the given ids. */
+export const getFocusSeconds = (subIds: string[]) =>
+  invoke<FocusSeconds[]>('get_focus_seconds', { subIds });
+
+export const getTaskActivity = (taskId: string) =>
+  invoke<TaskActivity[]>('get_task_activity', { taskId });
+
+/** Daily completed-task count trend for a project (P1-5). */
+export const getCompletionTrend = (projectId: string, days?: number) =>
+  invoke<CompletionTrendPoint[]>('get_completion_trend', { projectId, days });
+
+// ═════════════════════════════════════════════════════
+// DASHBOARD — COUNTDOWN
+// ═════════════════════════════════════════════════════
+
+export const getCountdowns = () => invoke<Countdown[]>('get_countdowns');
+export const createCountdown = (
+  title: string,
+  targetDate: string,
+  sourceProjectId?: string,
+) =>
+  invoke<Countdown>('create_countdown', { title, targetDate, sourceProjectId });
+export const updateCountdown = (
+  id: string,
+  payload: { title?: string; targetDate?: string; sourceProjectId?: string },
+) =>
+  invoke<void>('update_countdown', {
+    id,
+    title: payload.title,
+    targetDate: payload.targetDate,
+    sourceProjectId: payload.sourceProjectId,
+  });
+export const deleteCountdown = (id: string) => invoke<void>('delete_countdown', { id });
+
+// ═════════════════════════════════════════════════════
+// DASHBOARD — HEATMAP
+// ═════════════════════════════════════════════════════
+
+export const getHeatmapRecords = () => invoke<HeatmapRecord[]>('get_heatmap_records');
+export const upsertHeatmapRecord = (date: string, value: number, label?: string) =>
+  invoke<void>('upsert_heatmap_record', { date, value, label });
+
+// ═════════════════════════════════════════════════════
+// DASHBOARD — AGGREGATION HELPERS
+// ═════════════════════════════════════════════════════
+
+export const getDashboardWeekTasks = () => invoke<WeekTaskItem[]>('get_dashboard_week_tasks');
+
+// ═══════════════════════════════════════════════════════
+// PROJECTS — DUE TASKS (P2-1 notification source)
+// ═══════════════════════════════════════════════════════
+
+export const getDueTasks = () => invoke<DueTask[]>('get_due_tasks');
+
+// ═════════════════════════════════════════
+// AGENT / SENTINEL (P0 AI 原生地基)
+// ═══════════════════════════════════════
+
+export const getHealthScores = () => invoke<HealthScore[]>('get_health_scores');
+export const getRiskFindings = () => invoke<RiskFinding[]>('get_risk_findings');
+export const dismissFinding = (id: string) => invoke<void>('dismiss_finding', { id });
+export const rescanSentinel = () => invoke<void>('rescan_sentinel');
+export const getAgentPermissions = () => invoke<AgentPermission[]>('get_agent_permissions');
+export const setAgentPermission = (tool: string, level: string) =>
+  invoke<void>('set_agent_permission', { tool, level });
+// 哨兵总开关（用户手动控制）
+export const getSentinelEnabled = () => invoke<boolean>('get_sentinel_enabled');
+export const setSentinelEnabled = (enabled: boolean) =>
+  invoke<void>('set_sentinel_enabled', { enabled });

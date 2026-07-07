@@ -3,9 +3,10 @@
   display: flex;
   height: calc(100vh - 140px);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   overflow: hidden;
   background: var(--surface);
+  box-shadow: var(--shadow-sm);
 }
 
 /* ── File Tree Panel ──────────────────────────────────── */
@@ -22,7 +23,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px;
+  padding: 12px 12px 12px 14px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -31,6 +32,7 @@
   font-weight: 600;
   color: var(--muted);
   font-family: var(--font-mono);
+  letter-spacing: 0.04em;
 }
 
 .file-tree-actions {
@@ -43,15 +45,15 @@
   height: 24px;
   display: grid;
   place-items: center;
-  border-radius: 4px;
+  border-radius: var(--radius);
   font-size: 14px;
   color: var(--muted);
-  transition: background 0.1s;
+  transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }
 
 .btn-icon-sm:hover {
-  background: var(--fg-soft);
-  color: var(--fg);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .file-tree-scroll {
@@ -67,33 +69,55 @@
   font-size: 13px;
 }
 
+/* ── Tree File / Folder Items ──────────────────────────── */
 .tree-file {
-  padding: 6px 12px;
+  padding: 5px 12px;
   font-size: 13px;
   border-radius: 0;
   cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 6px;
-  transition: background 0.1s;
+  gap: 8px;
+  transition: background var(--duration-fast) var(--ease-out);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  position: relative;
 }
 
+/* 层级缩进线：通过 padding-left 逐级缩进，左侧 border 标示层级 */
+.tree-file[data-depth="1"] { padding-left: 22px; }
+.tree-file[data-depth="2"] { padding-left: 38px; }
+.tree-file[data-depth="3"] { padding-left: 54px; }
+.tree-file[data-depth="4"] { padding-left: 70px; }
+
+/* 缩进连接线 */
+.tree-file[data-depth="1"]::before,
+.tree-file[data-depth="2"]::before,
+.tree-file[data-depth="3"]::before,
+.tree-file[data-depth="4"]::before {
+  content: '';
+  position: absolute;
+  left: 15px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.tree-file[data-depth="2"]::before { left: 31px; }
+.tree-file[data-depth="3"]::before { left: 47px; }
+.tree-file[data-depth="4"]::before { left: 63px; }
+
 .tree-file:hover {
-  background: var(--fg-soft);
+  background: var(--fg-hover);
 }
 
 .tree-file.active {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 500;
-}
-
-.tree-icon {
-  flex-shrink: 0;
-  font-size: 14px;
 }
 
 .tree-name {
@@ -138,7 +162,7 @@
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   color: var(--muted);
   font-size: 13px;
 }
@@ -148,30 +172,33 @@
   height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 4px;
-  transition: background 0.1s, color 0.1s;
+  border-radius: var(--radius);
+  transition: background var(--duration-fast) var(--ease-out),
+              color var(--duration-fast) var(--ease-out);
 }
 
 .editor-toolbar button:hover {
-  background: var(--fg-soft);
-  color: var(--fg);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .editor-toolbar-divider {
   width: 1px;
-  height: 20px;
+  height: 16px;
   background: var(--border);
-  margin: 0 4px;
+  margin: 0 6px;
+  opacity: 0.7;
 }
 
 .editor-file-name {
   font-family: var(--font-mono);
   font-size: 12px;
-  color: var(--fg);
+  color: var(--accent);
   max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
 }
 
 .editor-status {
@@ -181,7 +208,7 @@
 }
 
 .editor-status.unsaved {
-  color: oklch(60% 0.15 30);
+  color: var(--warning);
 }
 
 .editor-cm-container {
@@ -190,6 +217,40 @@
   position: relative;
 }
 
+/* ── Markdown Preview ─────────────────────────────────── */
+.editor-content-area {
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+}
+
+.editor-preview {
+  flex: 1;
+  padding: 24px 32px;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--fg);
+}
+
+.editor-preview h1 { font-size: 24px; font-weight: 700; margin: 16px 0 8px; }
+.editor-preview h2 { font-size: 20px; font-weight: 600; margin: 14px 0 6px; }
+.editor-preview h3 { font-size: 16px; font-weight: 600; margin: 12px 0 4px; }
+.editor-preview p { margin: 8px 0; }
+.editor-preview ul { padding-left: 20px; margin: 8px 0; }
+.editor-preview li { margin: 4px 0; }
+.editor-preview code {
+  background: var(--fg-soft);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.editor-preview a { color: var(--accent); }
+.editor-preview hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
+.editor-preview strong { font-weight: 600; }
+.editor-preview em { font-style: italic; }
+
 /* ── Welcome State ────────────────────────────────────── */
 .editor-welcome {
   display: flex;
@@ -197,41 +258,36 @@
   align-items: center;
   justify-content: center;
   height: 100%;
-  gap: 12px;
+  gap: 16px;
   color: var(--muted);
+}
+
+/* CSS 伪元素画打字机图标 */
+.editor-welcome::before {
+  content: '';
+  position: relative;
+  width: 32px;
+  height: 24px;
+  border: 2px solid var(--border);
+  border-radius: 0 0 4px 4px;
+  background: var(--fg-soft);
+}
+
+/* 打字机纸槽 */
+.editor-welcome::after {
+  content: '';
+  position: absolute;
+  width: 26px;
+  height: 3px;
+  background: var(--border);
+  border-radius: 0 0 2px 2px;
+  margin-top: -32px;
 }
 
 .editor-welcome h3 {
   font-family: var(--font-display);
   font-size: 18px;
   color: var(--fg);
-}
-
-/* ── Backlinks (future) ───────────────────────────────── */
-.backlinks-panel {
-  border-top: 1px solid var(--border);
-  padding: 12px 16px;
-  max-height: 120px;
-  overflow-y: auto;
-}
-
-.backlinks-title {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  margin-bottom: 8px;
-}
-
-.backlink-item {
-  font-size: 12px;
-  padding: 4px 8px;
-  border-radius: 4px;
-  cursor: pointer;
-  color: var(--accent);
-}
-
-.backlink-item:hover {
-  background: var(--accent-soft);
+  font-weight: 400;
+  letter-spacing: -0.01em;
 }

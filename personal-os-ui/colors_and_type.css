@@ -1,0 +1,14 @@
+/* ── Personal OS Design System ────────────────────────── */
+
+:root {
+  --bg:      oklch(97% 0.008 100);
+  --surface: oklch(100% 0 0);
+  --fg:      oklch(20% 0.022 100);
+  --muted:   oklch(55% 0.015 100);
+  --border:  oklch(88% 0.012 100);
+  --accent:  oklch(65% 0.09 130);
+  --success: oklch(70% 0.12 150);
+  --warning: oklch(70% 0.14 75);
+  --error:   oklch(60% 0.15 25);
+  --info:    oklch(62% 0.12 240);
+}

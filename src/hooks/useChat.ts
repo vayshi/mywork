@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { invoke } from '@tauri-apps/api/core';
+import { chatExecute } from '@/services/tauri';
 
 export interface ChatMessage {
   id: string;
@@ -17,6 +17,11 @@ export interface UseChatReturn {
 }
 
 const STORAGE_KEY = 'personal-os-chat-history';
+
+/** Detect whether Tauri IPC bridge is available */
+function isTauri(): boolean {
+  return !!(window as any).__TAURI_INTERNALS__;
+}
 
 function loadHistory(): ChatMessage[] {
   try {
@@ -43,11 +48,11 @@ export function useChat(): UseChatReturn {
   const [isRunning, setIsRunning] = useState(false);
   const streamRef = useRef<string>('');
 
-  // Listen for streaming events from Tauri backend
+  // Listen for streaming events from Tauri backend (skip in browser)
   useEffect(() => {
-    const unlisten = listen<string>('chat-stream', (event) => {
+    if (!isTauri()) return;
+    const unlistenStream = listen<string>('chat-stream', (event) => {
       streamRef.current += event.payload;
-      // Update the last assistant message
       setMessages((prev) => {
         const updated = [...prev];
         const last = updated[updated.length - 1];
@@ -58,8 +63,14 @@ export function useChat(): UseChatReturn {
       });
     });
 
+    const unlistenClear = listen('chat-clear', () => {
+      setMessages([]);
+      localStorage.removeItem(STORAGE_KEY);
+    });
+
     return () => {
-      unlisten.then((fn) => fn());
+      unlistenStream.then((fn) => fn());
+      unlistenClear.then((fn) => fn());
     };
   }, []);
 
@@ -81,17 +92,19 @@ export function useChat(): UseChatReturn {
     };
 
     streamRef.current = '';
-    setMessages((prev) => {
-      const updated = [...prev, userMsg, assistantMsg];
-      saveHistory(updated);
-      return updated;
-    });
+    const withUserAndAssistant = [...messages, userMsg, assistantMsg];
+    setMessages(withUserAndAssistant);
+    saveHistory(withUserAndAssistant);
     setIsRunning(true);
 
     try {
-      await invoke('chat_execute', { message: text.trim() });
+      if (isTauri()) {
+        await chatExecute(text.trim());
+      } else {
+        await new Promise((r) => setTimeout(r, 600));
+        streamRef.current = '(Browser mode: Tauri backend not available)';
+      }
     } catch (e) {
-      // Append error to the assistant message
       streamRef.current = `❌ 执行失败: ${e}`;
       setMessages((prev) => {
         const updated = [...prev];
@@ -103,7 +116,10 @@ export function useChat(): UseChatReturn {
       });
     }
     setIsRunning(false);
-    saveHistory([...messages, userMsg, { ...assistantMsg, content: streamRef.current }]);
+    setMessages((prev) => {
+      saveHistory(prev);
+      return prev;
+    });
   }, [isRunning, messages]);
 
   const clearMessages = useCallback(() => {

@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>每日复盘 - Personal OS</title>
+    <style id="theme-vars">
+/* ── Personal OS Design System ────────────────────────── */
+
+:root {
+  --bg:      oklch(97% 0.008 100);
+  --surface: oklch(100% 0 0);
+  --fg:      oklch(20% 0.022 100);
+  --muted:   oklch(55% 0.015 100);
+  --border:  oklch(88% 0.012 100);
+  --accent:  oklch(65% 0.09 130);
+  --success: oklch(70% 0.12 150);
+  --warning: oklch(70% 0.14 75);
+  --error:   oklch(60% 0.15 25);
+  --info:    oklch(62% 0.12 240);
+}
+
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.1/dist/index.global.js"></script>
+    <script src="https://unpkg.com/lucide@1.8.0/dist/umd/lucide.min.js"></script>
+    <style type="text/tailwindcss">
+  @theme inline {
+    --color-muted: var(--muted);
+    --color-accent: var(--accent);
+    --color-border: var(--border);
+    --color-background: var(--bg);
+    --color-foreground: var(--fg);
+  }
+  @layer base {
+    body { background: var(--bg); color: var(--fg); }
+    td, th { @apply break-words; word-break: break-all; word-break: auto-phrase; }
+    th { @apply whitespace-nowrap; }
+  }
+    </style>
+    <style>
+      .no-scrollbar::-webkit-scrollbar { display: none; }
+      .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      [data-icon] {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        -webkit-mask-size: contain;
+        mask-size: contain;
+        -webkit-mask-repeat: no-repeat;
+        mask-repeat: no-repeat;
+        -webkit-mask-position: center;
+        mask-position: center;
+        background-color: currentColor;
+      }
+    </style>
+</head>
+<body>
+  <div class="app-layout">
+    <!-- 侧边栏 -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <h1>Personal OS</h1>
+        <span>Personal Workspace</span>
+      </div>
+      <ul class="nav-list">
+        <li><a class="nav-item" href="#" data-dom-id="nav-projects">
+          <span class="nav-icon">&#9744;</span> Projects
+        </a></li>
+        <li><a class="nav-item active" href="#" data-dom-id="nav-review">
+          <span class="nav-icon">&#9783;</span> Review
+        </a></li>
+        <li><a class="nav-item" href="#" data-dom-id="nav-writing">
+          <span class="nav-icon">&#9998;</span> Writing
+        </a></li>
+        <li><a class="nav-item" href="#" data-dom-id="nav-docs">
+          <span class="nav-icon">&#128214;</span> Docs
+        </a></li>
+        <li><a class="nav-item" href="#" data-dom-id="nav-settings">
+          <span class="nav-icon">&#9881;</span> Settings
+        </a></li>
+      </ul>
+      <div class="sidebar-footer">v0.1.0 &middot; Local Mode</div>
+    </aside>
+
+    <!-- 主区域 -->
+    <div class="main-area">
+      <!-- Topbar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="network-status">
+            <span class="status-dot"></span>
+            <span>已连接</span>
+          </div>
+        </div>
+        <button class="btn-primary">生成今日复盘</button>
+      </header>
+
+      <!-- Split View -->
+      <div class="split-view">
+        <!-- 左侧日期树 -->
+        <div class="date-tree-panel">
+          <div class="panel-header">REVIEWS</div>
+          <ul class="date-list">
+            <div class="date-section-label">July 2026</div>
+            <li class="date-item active">2026-07-05</li>
+            <li class="date-item">2026-07-04</li>
+            <li class="date-item">2026-07-03</li>
+            <div class="date-section-label">June 2026</div>
+            <li class="date-item">2026-06-30</li>
+            <li class="date-item">2026-06-29</li>
+            <li class="date-item">2026-06-28</li>
+            <li class="date-item">2026-06-27</li>
+          </ul>
+        </div>
+
+        <!-- 右侧编辑器 -->
+        <div class="editor-panel">
+          <div class="editor-tabs">
+            <div class="editor-tab active">
+              <span>2026-07-05.md</span>
+              <span class="close-tab">&times;</span>
+            </div>
+          </div>
+          <div class="code-editor">
+            <div class="line-numbers">
+              <div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div>
+              <div>7</div><div>8</div><div>9</div><div>10</div><div>11</div><div>12</div>
+              <div>13</div><div>14</div><div>15</div><div>16</div><div>17</div><div>18</div>
+              <div>19</div><div>20</div><div>21</div><div>22</div><div>23</div><div>24</div>
+              <div>25</div><div>26</div><div>27</div><div>28</div>
+            </div>
+            <div class="editor-content"><span class="md-h1"># 每日复盘 - 2026-07-05</span>
+
+<span class="md-comment">&gt; 专注当下，持续精进</span>
+
+<span class="md-h2">## 今日完成</span>
+
+<span class="md-list">- [x] <span class="md-bold">完成 Personal OS 侧边栏组件</span> 重构</span>
+<span class="md-list">- [x] CodeMirror 编辑器集成与主题适配</span>
+<span class="md-list">- [x] 设计系统 <span class="md-tag">colors_and_type.css</span> Token 确认</span>
+<span class="md-list">- [ ] 撰写复盘自动化脚本 (进行中)</span>
+
+<span class="md-h2">## 关键洞察</span>
+
+<span class="md-blockquote">组件化思维不仅适用于前端，也可以用来组织日常任务。将每个任务视为一个可复用的「模块」，能显著提升效率。</span>
+
+<span class="md-h2">## 明日计划</span>
+
+<span class="md-list">- [ ] Kanban 页面交互优化</span>
+<span class="md-list">- [ ] 数据持久化方案调研 <span class="md-link">(SQLite vs IndexedDB)</span></span>
+<span class="md-list">- [ ] 编写单元测试覆盖核心逻辑</span>
+
+<span class="md-h2">## 情绪与状态</span>
+
+<span class="md-list">- 精力: <span class="md-bold">8/10</span></span>
+<span class="md-list">- 专注度: <span class="md-bold">7/10</span></span>
+<span class="md-list">- 满意度: <span class="md-bold">9/10</span></span>
+
+<span class="md-h2">## 参考资料</span>
+
+<span class="md-list">- <span class="md-link">Deep Work - Cal Newport</span></span>
+<span class="md-list">- <span class="md-link">Atomic Habits - James Clear</span></span></div>
+          </div>
+          <div class="editor-statusbar">
+            <div class="statusbar-left">
+              <span>Markdown</span>
+              <span>UTF-8</span>
+            </div>
+            <div class="statusbar-right">
+              <span>Ln 1, Col 1</span>
+              <span>28 lines</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+    <style>
+    /* ── Reset & Base ── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; font-family: var(--font-body); background: var(--bg); color: var(--fg); }
+
+    /* ── Layout Shell ── */
+    .app-layout {
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* ── Sidebar ── */
+    .sidebar {
+      width: 240px;
+      min-width: 240px;
+      height: 100%;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* 品牌区域渐变背景 */
+    .sidebar-brand {
+      padding: 20px 20px 16px;
+      background: linear-gradient(135deg, var(--accent-soft), color-mix(in oklch, var(--accent) 8%, transparent));
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-brand h1 {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      color: var(--fg);
+    }
+    .sidebar-brand span {
+      font-size: 11px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+
+    /* 导航列表 */
+    .nav-list {
+      list-style: none;
+      padding: 8px 0;
+      flex: 1;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 20px;
+      font-size: 13px;
+      color: var(--muted);
+      cursor: pointer;
+      transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+      position: relative;
+      text-decoration: none;
+    }
+    .nav-item:hover {
+      background: var(--fg-hover);
+      color: var(--fg);
+    }
+    /* active: 左侧3px accent指示条 + accent-soft背景 */
+    .nav-item.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .nav-item.active::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 4px;
+      bottom: 4px;
+      width: 3px;
+      background: var(--accent);
+      border-radius: 0 2px 2px 0;
+    }
+    .nav-item .nav-icon {
+      width: 18px;
+      height: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      opacity: 0.7;
+    }
+    .nav-item.active .nav-icon { opacity: 1; }
+
+    /* 侧边栏底部 */
+    .sidebar-footer {
+      padding: 12px 20px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* ── Main Area ── */
+    .main-area {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ── Topbar ── */
+    .topbar {
+      height: 48px;
+      min-height: 48px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .network-status {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+    }
+    .status-dot.offline { background: var(--error); }
+    .status-dot.syncing { background: var(--warning); animation: pulse 1.5s infinite; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
+    }
+
+    /* 按钮: .btn-primary 绿色渐变 */
+    .btn-primary {
+      padding: 7px 16px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: var(--font-body);
+      color: var(--surface);
+      background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+      border: none;
+      border-radius: var(--radius);
+      cursor: pointer;
+      transition: box-shadow var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
+      box-shadow: var(--shadow-xs);
+    }
+    .btn-primary:hover {
+      box-shadow: var(--shadow-accent);
+      transform: translateY(-1px);
+    }
+    .btn-primary:active {
+      transform: translateY(0);
+    }
+
+    /* 按钮: .btn-secondary 白色带边框 */
+    .btn-secondary {
+      padding: 7px 16px;
+      font-size: 12px;
+      font-weight: 500;
+      font-family: var(--font-body);
+      color: var(--fg);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      cursor: pointer;
+      transition: border-color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out);
+    }
+    .btn-secondary:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    /* ── Split View ── */
+    .split-view {
+      flex: 1;
+      display: flex;
+      overflow: hidden;
+    }
+
+    /* 左侧日期树面板 */
+    .date-tree-panel {
+      width: 260px;
+      min-width: 260px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .panel-header {
+      padding: 16px 16px 12px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      color: var(--muted);
+      text-transform: uppercase;
+      position: relative;
+    }
+    /* 底部2px accent 下划线装饰 */
+    .panel-header::after {
+      content: '';
+      position: absolute;
+      bottom: 0;
+      left: 16px;
+      right: 16px;
+      height: 2px;
+      background: var(--accent);
+      border-radius: 1px;
+    }
+
+    .date-list {
+      list-style: none;
+      padding: 8px 0;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .date-section-label {
+      padding: 10px 16px 4px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+      color: var(--muted);
+      opacity: 0.7;
+    }
+    .date-item {
+      display: flex;
+      align-items: center;
+      padding: 9px 16px;
+      font-size: 13px;
+      font-family: var(--font-mono);
+      color: var(--muted);
+      cursor: pointer;
+      transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+      position: relative;
+    }
+    .date-item:hover {
+      background: var(--fg-hover);
+      color: var(--fg);
+    }
+    /* active: 左侧3px accent指示条 */
+    .date-item.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .date-item.active::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 4px;
+      bottom: 4px;
+      width: 3px;
+      background: var(--accent);
+      border-radius: 0 2px 2px 0;
+    }
+
+    /* 右侧编辑器面板 */
+    .editor-panel {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* 编辑器 tab 栏 */
+    .editor-tabs {
+      display: flex;
+      align-items: center;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      height: 38px;
+      min-height: 38px;
+    }
+    .editor-tab {
+      padding: 0 16px;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+      border-right: 1px solid var(--border);
+      cursor: pointer;
+      gap: 6px;
+      transition: background var(--duration-fast) var(--ease-out);
+    }
+    .editor-tab.active {
+      color: var(--fg);
+      background: var(--bg);
+    }
+    .editor-tab .close-tab {
+      width: 14px;
+      height: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 3px;
+      font-size: 10px;
+      opacity: 0;
+      transition: opacity var(--duration-fast) var(--ease-out);
+    }
+    .editor-tab:hover .close-tab { opacity: 0.5; }
+    .editor-tab .close-tab:hover { opacity: 1; background: var(--fg-hover); }
+
+    /* CodeMirror 风格编辑器 */
+    .code-editor {
+      flex: 1;
+      overflow: auto;
+      padding: 0;
+      background: var(--bg);
+    }
+    .code-editor .line-numbers {
+      position: sticky;
+      left: 0;
+      float: left;
+      padding: 16px 12px 16px 16px;
+      background: var(--bg);
+      border-right: 1px solid var(--border);
+      text-align: right;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 1.7;
+      color: var(--muted);
+      opacity: 0.5;
+      user-select: none;
+    }
+    .code-editor .line-numbers div { height: 22.1px; }
+    .code-editor .editor-content {
+      padding: 16px 20px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 1.7;
+      color: var(--fg);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    /* Markdown 高亮模拟 */
+    .editor-content .md-h1 { color: var(--fg); font-weight: 700; }
+    .editor-content .md-h2 { color: var(--fg); font-weight: 600; }
+    .editor-content .md-bold { font-weight: 700; color: var(--accent-muted); }
+    .editor-content .md-list { color: var(--fg); }
+    .editor-content .md-code { color: var(--accent); }
+    .editor-content .md-blockquote { color: var(--muted); border-left: 3px solid var(--border); padding-left: 12px; }
+    .editor-content .md-link { color: var(--accent); text-decoration: underline; }
+    .editor-content .md-comment { color: var(--muted); opacity: 0.6; }
+    .editor-content .md-tag { color: color-mix(in oklch, var(--accent) 60%, var(--fg)); }
+    .editor-content .md-checkbox { color: var(--accent); }
+
+    /* 编辑器状态栏 */
+    .editor-statusbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      height: 28px;
+      min-height: 28px;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+    .statusbar-left,
+    .statusbar-right {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+  </style>
+</body>
+</html>

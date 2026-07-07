@@ -15,14 +15,16 @@ interface AsyncState<T> {
  * @param fetcher  async function returning data
  * @param deps     dependency array (like useEffect deps)
  * @param showError whether to call useNotify() on errors
+ * @param fallback safe default value returned when fetcher fails or hasn't loaded yet
  */
 export function useAsyncData<T>(
   fetcher: () => Promise<T>,
   deps: any[] = [],
   showError = false,
+  fallback?: T,
 ) {
   const [state, setState] = useState<AsyncState<T>>({
-    data: null as unknown as T,
+    data: (fallback ?? null) as unknown as T,
     loading: true,
     error: null,
   });

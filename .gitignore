@@ -8,3 +8,7 @@ Personal OS.exe.WebView2/
 .DS_Store
 src-tauri/gen/
 .cargo/config.toml
+sync-to-github.bat
+# 锁定 npm 作为唯一包管理器，禁止 pnpm/yarn 锁文件
+pnpm-lock.yaml
+yarn.lock

@@ -4,8 +4,11 @@ import ProjectList from './ProjectList';
 import ProjectDetail from './ProjectDetail';
 import KanbanBoard from './KanbanBoard';
 import TimeViews from './TimeViews';
+import GanttChart from './GanttChart';
+import BacklogView from './BacklogView';
+import './projects.css';
 
-type ProjectView = 'list' | 'detail' | 'kanban' | 'today' | 'overdue';
+type ProjectView = 'list' | 'detail' | 'kanban' | 'today' | 'overdue' | 'gantt' | 'backlog';
 
 export interface ProjectViewProps {
   onNavigate: (view: ProjectView, projectId?: string) => void;
@@ -21,6 +24,11 @@ export default function ProjectsModule() {
   // view and bump a local counter to re-mount ProjectList (which opens its form).
   const createProjectSignal = useAppStore((s) => s.createProjectSignal);
 
+  // Cross-module focus target — set by dashboard cards when the user clicks a
+  // linked project/task. We jump to detail view and clear the target.
+  const dashboardFocusTarget = useAppStore((s) => s.dashboardFocusTarget);
+  const setDashboardFocusTarget = useAppStore((s) => s.setDashboardFocusTarget);
+
   const handleNavigate = (target: ProjectView, projectId?: string) => {
     if (projectId) setActiveProjectId(projectId);
     setView(target);
@@ -33,9 +41,19 @@ export default function ProjectsModule() {
     }
   }, [createProjectSignal]);
 
+  useEffect(() => {
+    if (dashboardFocusTarget && dashboardFocusTarget.module === 'projects' && dashboardFocusTarget.id) {
+      setActiveProjectId(dashboardFocusTarget.id);
+      setView('detail');
+      setDashboardFocusTarget(null);
+    }
+  }, [dashboardFocusTarget, setDashboardFocusTarget]);
+
   const tabs: { key: ProjectView; label: string }[] = [
     { key: 'list', label: '项目列表' },
     { key: 'kanban', label: '待办看板' },
+    { key: 'gantt', label: '甘特图' },
+    { key: 'backlog', label: 'Backlog' },
     { key: 'today', label: '今日视图' },
     { key: 'overdue', label: '已逾期' },
   ];
@@ -78,6 +96,14 @@ export default function ProjectsModule() {
 
       {(view === 'today' || view === 'overdue') && (
         <TimeViews view={view} />
+      )}
+
+      {view === 'gantt' && (
+        <GanttChart projectId={activeProjectId || ''} />
+      )}
+
+      {view === 'backlog' && (
+        <BacklogView projectId={activeProjectId || ''} />
       )}
     </section>
   );

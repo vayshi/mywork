@@ -22,7 +22,7 @@ let idCounter = 0;
 export function NotifyProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
 
-  const notify = useCallback((message: string, type: Notification['type'] = 'error') => {
+  const notify = useCallback((message: string, type: Notification['type'] = 'info') => {
     const id = `n-${++idCounter}`;
     setNotifications((prev) => [...prev, { id, message, type }]);
     setTimeout(() => {

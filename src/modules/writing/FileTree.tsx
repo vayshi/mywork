@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import {
   createDirectory,
-  readTextFile,
   writeTextFile,
   deleteFileOrDir,
   renameFile,
 } from '@/services/tauri';
 import type { FsEntry } from '@/types';
+import { useNotify } from '@/hooks/useNotify';
 
 interface FileTreeProps {
   tree: FsEntry[];
@@ -23,6 +23,7 @@ export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onR
   const [newItemIsDir, setNewItemIsDir] = useState(false);
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const { notify } = useNotify();
 
   function toggleCollapse(path: string) {
     setCollapsed((prev) => {
@@ -46,17 +47,21 @@ export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onR
       setNewItemParent(null);
       setNewItemName('');
       onRefresh();
+      notify(newItemIsDir ? '文件夹已创建' : '文件已创建', 'success');
     } catch (e) {
-      console.error('Create failed:', e);
+      notify(`创建失败: ${e}`);
     }
   }
 
   async function handleDelete(path: string) {
+    const name = path.split('/').pop() || path;
+    if (!confirm(`确定删除「${name}」吗？此操作不可恢复。`)) return;
     try {
       await deleteFileOrDir(path);
       onRefresh();
+      notify(`已删除「${name}」`, 'success');
     } catch (e) {
-      console.error('Delete failed:', e);
+      notify(`删除失败: ${e}`);
     }
   }
 
@@ -71,8 +76,9 @@ export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onR
       setRenamingPath(null);
       setRenameValue('');
       onRefresh();
+      notify('已重命名', 'success');
     } catch (e) {
-      console.error('Rename failed:', e);
+      notify(`重命名失败: ${e}`);
     }
   }
 
@@ -95,7 +101,6 @@ export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onR
           }}
           onContextMenu={(e) => {
             e.preventDefault();
-            // Simple context: rename/delete via prompt
             const action = prompt(`操作: rename / delete (${entry.name})`);
             if (action === 'delete') handleDelete(entry.path);
             else if (action === 'rename') {

@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>在线文档 - Personal OS</title>
+    <style id="theme-vars">
+/* ── Personal OS Design System ────────────────────────── */
+
+:root {
+  --bg:      oklch(97% 0.008 100);
+  --surface: oklch(100% 0 0);
+  --fg:      oklch(20% 0.022 100);
+  --muted:   oklch(55% 0.015 100);
+  --border:  oklch(88% 0.012 100);
+  --accent:  oklch(65% 0.09 130);
+  --success: oklch(70% 0.12 150);
+  --warning: oklch(70% 0.14 75);
+  --error:   oklch(60% 0.15 25);
+  --info:    oklch(62% 0.12 240);
+}
+
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.1/dist/index.global.js"></script>
+    <script src="https://unpkg.com/lucide@1.8.0/dist/umd/lucide.min.js"></script>
+    <style type="text/tailwindcss">
+  @theme inline {
+    --color-muted: var(--muted);
+    --color-accent: var(--accent);
+    --color-border: var(--border);
+    --color-background: var(--bg);
+    --color-foreground: var(--fg);
+  }
+  @layer base {
+    body { background: var(--bg); color: var(--fg); }
+    td, th { @apply break-words; word-break: break-all; word-break: auto-phrase; }
+    th { @apply whitespace-nowrap; }
+  }
+    </style>
+    <style>
+      .no-scrollbar::-webkit-scrollbar { display: none; }
+      .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      [data-icon] {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        -webkit-mask-size: contain;
+        mask-size: contain;
+        -webkit-mask-repeat: no-repeat;
+        mask-repeat: no-repeat;
+        -webkit-mask-position: center;
+        mask-position: center;
+        background-color: currentColor;
+      }
+    </style>
+</head>
+<body>
+  <div class="app-layout">
+    <!-- 侧边栏 -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <h1>Personal OS</h1>
+        <span>Personal Workspace</span>
+      </div>
+      <ul class="nav-list">
+        <li><a class="nav-item" href="#" data-dom-id="nav-projects">
+          <span class="nav-icon">&#9744;</span> Projects
+        </a></li>
+        <li><a class="nav-item" href="#" data-dom-id="nav-review">
+          <span class="nav-icon">&#9783;</span> Review
+        </a></li>
+        <li><a class="nav-item" href="#" data-dom-id="nav-writing">
+          <span class="nav-icon">&#9998;</span> Writing
+        </a></li>
+        <li><a class="nav-item active" href="#" data-dom-id="nav-docs">
+          <span class="nav-icon">&#128214;</span> Docs
+        </a></li>
+        <li><a class="nav-item" href="#" data-dom-id="nav-settings">
+          <span class="nav-icon">&#9881;</span> Settings
+        </a></li>
+      </ul>
+      <div class="sidebar-footer">v0.1.0 &middot; Local Mode</div>
+    </aside>
+
+    <!-- 主区域 -->
+    <div class="main-area">
+      <!-- Topbar -->
+      <header class="topbar">
+        <div class="network-status">
+          <span class="status-dot"></span>
+          <span>已连接</span>
+        </div>
+      </header>
+
+      <!-- Split View -->
+      <div class="split-view">
+        <!-- 左侧书签列表 -->
+        <div class="bookmark-panel">
+          <div class="panel-header">BOOKMARKS</div>
+          <ul class="bookmark-list">
+            <li class="bookmark-category">DOCUMENTATION</li>
+            <li class="bookmark-item active">
+              <span class="bookmark-icon">&#9432;</span>
+              React 官方文档
+            </li>
+            <li class="bookmark-item">
+              <span class="bookmark-icon">&#9432;</span>
+              Rust Book
+            </li>
+            <li class="bookmark-item">
+              <span class="bookmark-icon">&#9432;</span>
+              Tauri Guide
+            </li>
+            <li class="bookmark-category">TOOLS</li>
+            <li class="bookmark-item">
+              <span class="bookmark-icon">&#9432;</span>
+              Vite 配置参考
+            </li>
+            <li class="bookmark-item">
+              <span class="bookmark-icon">&#9432;</span>
+              Tailwind CSS
+            </li>
+          </ul>
+        </div>
+
+        <!-- 右侧浏览器预览 -->
+        <div class="browser-panel">
+          <div class="browser-window">
+            <!-- 浏览器 chrome -->
+            <div class="browser-chrome">
+              <div class="traffic-lights">
+                <span class="traffic-light red"></span>
+                <span class="traffic-light yellow"></span>
+                <span class="traffic-light green"></span>
+              </div>
+              <div class="url-bar">
+                <span class="url-protocol">https://</span>
+                <span class="url-text">react.dev</span>
+              </div>
+              <button class="external-link-btn" title="在浏览器中打开">&#8599;</button>
+            </div>
+            <!-- 浏览器内容 -->
+            <div class="browser-content">
+              <div class="doc-content">
+                <div class="doc-nav-pills">
+                  <a class="doc-nav-pill active" href="#">Quick Start</a>
+                  <a class="doc-nav-pill" href="#">Learn</a>
+                  <a class="doc-nav-pill" href="#">API Reference</a>
+                  <a class="doc-nav-pill" href="#">React DOM</a>
+                </div>
+
+                <h1>React Documentation</h1>
+                <p class="doc-subtitle">React lets you build user interfaces out of individual pieces called components. Create your own React components like Thumbnail, LikeButton, and Video. Then combine them into entire screens, pages, and apps.</p>
+
+                <h2>Quick Start</h2>
+                <p>Start a new React project in seconds with an official template, or build your own from scratch. This guide walks you through creating your first React component.</p>
+
+                <div class="callout">
+                  React is a JavaScript library for building user interfaces. It is maintained by Meta and a community of individual developers and companies.
+                </div>
+
+                <p>Every React application starts with a component. A component is a piece of the UI that has its own logic and appearance. A component can be as small as a button, or as large as an entire page.</p>
+
+                <pre><code>function MyButton() {
+  return (
+    &lt;button&gt;I'm a button&lt;/button&gt;
+  );
+}
+
+export default function MyApp() {
+  return (
+    &lt;div&gt;
+      &lt;h1&gt;Welcome to my app&lt;/h1&gt;
+      &lt;MyButton /&gt;
+    &lt;/div&gt;
+  );
+}</code></pre>
+
+                <p>React components are JavaScript functions that return markup. You can write <code>JSX</code> syntax directly in your JavaScript files, and the build tools will transform it into efficient function calls.</p>
+
+                <h2>Creating and Nesting Components</h2>
+                <p>React apps are made out of components. A component is a piece of the UI that has its own logic and appearance. A component can be as small as a button, or as large as an entire page.</p>
+                <p>React components are JavaScript functions that return markup:</p>
+
+                <pre><code>function Button() {
+  return &lt;button&gt;Click me&lt;/button&gt;;
+}</code></pre>
+
+                <p>You can nest components inside other components. When a component renders another component, this is called <strong>nesting</strong>. The parent component can pass data to its children through <code>props</code>.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+    <style>
+    /* ── Reset & Base ── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; font-family: var(--font-body); background: var(--bg); color: var(--fg); }
+
+    /* ── Layout Shell ── */
+    .app-layout {
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* ── Sidebar ── */
+    .sidebar {
+      width: 240px;
+      min-width: 240px;
+      height: 100%;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* 品牌区域渐变背景 */
+    .sidebar-brand {
+      padding: 20px 20px 16px;
+      background: linear-gradient(135deg, var(--accent-soft), color-mix(in oklch, var(--accent) 8%, transparent));
+      border-bottom: 1px solid var(--border);
+    }
+    .sidebar-brand h1 {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      color: var(--fg);
+    }
+    .sidebar-brand span {
+      font-size: 11px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+
+    /* 导航列表 */
+    .nav-list {
+      list-style: none;
+      padding: 8px 0;
+      flex: 1;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 20px;
+      font-size: 13px;
+      color: var(--muted);
+      cursor: pointer;
+      transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+      position: relative;
+      text-decoration: none;
+    }
+    .nav-item:hover {
+      background: var(--fg-hover);
+      color: var(--fg);
+    }
+    /* active: 左侧3px accent指示条 + accent-soft背景 */
+    .nav-item.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .nav-item.active::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 4px;
+      bottom: 4px;
+      width: 3px;
+      background: var(--accent);
+      border-radius: 0 2px 2px 0;
+    }
+    .nav-item .nav-icon {
+      width: 18px;
+      height: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      opacity: 0.7;
+    }
+    .nav-item.active .nav-icon { opacity: 1; }
+
+    /* 侧边栏底部 */
+    .sidebar-footer {
+      padding: 12px 20px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* ── Main Area ── */
+    .main-area {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ── Topbar ── */
+    .topbar {
+      height: 48px;
+      min-height: 48px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+    }
+    .network-status {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+    }
+
+    /* ── Split View ── */
+    .split-view {
+      flex: 1;
+      display: flex;
+      overflow: hidden;
+    }
+
+    /* 左侧书签面板 */
+    .bookmark-panel {
+      width: 220px;
+      min-width: 220px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .panel-header {
+      padding: 16px 16px 12px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      color: var(--muted);
+      text-transform: uppercase;
+      position: relative;
+    }
+    /* 底部2px accent 下划线装饰 */
+    .panel-header::after {
+      content: '';
+      position: absolute;
+      bottom: 0;
+      left: 16px;
+      right: 16px;
+      height: 2px;
+      background: var(--accent);
+      border-radius: 1px;
+    }
+
+    .bookmark-list {
+      list-style: none;
+      padding: 8px 0;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    /* 分类标题 */
+    .bookmark-category {
+      padding: 12px 16px 4px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+      color: var(--muted);
+      opacity: 0.7;
+    }
+
+    .bookmark-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 16px;
+      font-size: 13px;
+      color: var(--muted);
+      cursor: pointer;
+      transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+      position: relative;
+    }
+    .bookmark-item:hover {
+      background: var(--fg-hover);
+      color: var(--fg);
+    }
+    /* active: 左侧3px指示条 */
+    .bookmark-item.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .bookmark-item.active::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 4px;
+      bottom: 4px;
+      width: 3px;
+      background: var(--accent);
+      border-radius: 0 2px 2px 0;
+    }
+    .bookmark-item .bookmark-icon {
+      width: 16px;
+      height: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      opacity: 0.6;
+    }
+    .bookmark-item.active .bookmark-icon { opacity: 1; }
+
+    /* 右侧浏览器预览面板 */
+    .browser-panel {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding: 16px;
+    }
+
+    /* 模拟浏览器窗口 */
+    .browser-window {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      box-shadow: var(--shadow-md);
+    }
+
+    /* 浏览器 chrome */
+    .browser-chrome {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 16px;
+      background: color-mix(in oklch, var(--fg) 3%, var(--surface));
+      border-bottom: 1px solid var(--border);
+    }
+    .traffic-lights {
+      display: flex;
+      gap: 6px;
+    }
+    /* 三色圆点(红黄绿, 8px) */
+    .traffic-light {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+    }
+    .traffic-light.red { background: var(--error); }
+    .traffic-light.yellow { background: var(--warning); }
+    .traffic-light.green { background: var(--success); }
+
+    .url-bar {
+      flex: 1;
+      height: 30px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      align-items: center;
+      padding: 0 12px;
+      font-size: 12px;
+      font-family: var(--font-mono);
+      color: var(--muted);
+    }
+    .url-bar .url-protocol {
+      color: var(--muted);
+      opacity: 0.5;
+    }
+    .url-bar .url-text {
+      color: var(--fg);
+    }
+
+    /* 外链按钮 */
+    .external-link-btn {
+      width: 30px;
+      height: 30px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: none;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 13px;
+      transition: color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+    }
+    .external-link-btn:hover {
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    /* 浏览器内容区 */
+    .browser-content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 40px 48px;
+      background: var(--bg);
+    }
+
+    /* 模拟文档内容 */
+    .doc-content h1 {
+      font-size: 28px;
+      font-weight: 700;
+      color: var(--fg);
+      margin-bottom: 12px;
+    }
+    .doc-content .doc-subtitle {
+      font-size: 15px;
+      color: var(--muted);
+      margin-bottom: 32px;
+      line-height: 1.6;
+    }
+    .doc-content h2 {
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--fg);
+      margin: 32px 0 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .doc-content p {
+      font-size: 14px;
+      line-height: 1.8;
+      color: var(--fg);
+      margin-bottom: 16px;
+    }
+    .doc-content code {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .doc-content pre {
+      background: color-mix(in oklch, var(--fg) 5%, transparent);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 20px;
+      margin: 16px 0;
+      overflow-x: auto;
+    }
+    .doc-content pre code {
+      background: none;
+      color: var(--fg);
+      padding: 0;
+    }
+    .doc-content .callout {
+      padding: 12px 16px;
+      border-left: 3px solid var(--accent);
+      background: var(--accent-soft);
+      border-radius: 0 var(--radius) var(--radius) 0;
+      margin: 16px 0;
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--fg);
+    }
+
+    /* doc sidebar navigation */
+    .doc-nav-pills {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+    }
+    .doc-nav-pill {
+      padding: 5px 12px;
+      font-size: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      color: var(--muted);
+      text-decoration: none;
+      transition: color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+    }
+    .doc-nav-pill:hover {
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+    .doc-nav-pill.active {
+      color: var(--surface);
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+  </style>
+</body>
+</html>

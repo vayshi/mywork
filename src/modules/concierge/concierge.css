@@ -1,0 +1,219 @@
+/* Concierge 模块样式 —— 复用全局令牌（--bg/--surface/--muted/--border/--accent 等），
+   不引入任何 CSS 框架或 UI 组件库。 */
+
+.concierge {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.concierge-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.concierge-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.cli-status {
+  font-size: 13px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--surface);
+}
+.cli-ok {
+  color: var(--accent);
+  border-color: color-mix(in oklch, var(--accent) 40%, transparent);
+}
+.cli-missing {
+  color: var(--muted);
+  border-color: var(--border);
+}
+
+.concierge-input {
+  margin-bottom: 4px;
+}
+
+/* ── 计划卡片 ── */
+.plan-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px;
+  box-shadow: 0 1px 3px color-mix(in oklch, var(--accent) 10%, transparent);
+}
+.plan-card-head h3 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  color: var(--accent);
+}
+.plan-desc {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.plan-meta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.plan-phases {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.plan-phase {
+  border-left: 2px solid var(--accent-soft);
+  padding-left: 12px;
+}
+.phase-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.phase-tasks {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.7;
+}
+.sub-count {
+  color: var(--accent-muted);
+  font-size: 12px;
+}
+.plan-adopt {
+  width: 100%;
+}
+
+/* ── 降级 / 错误 ── */
+.concierge-degrade {
+  background: color-mix(in oklch, var(--accent) 8%, var(--surface));
+  border: 1px solid color-mix(in oklch, var(--accent) 30%, transparent);
+  border-radius: 10px;
+  padding: 14px 16px;
+  color: var(--accent-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.concierge-error {
+  background: color-mix(in oklch, #e5484d 10%, var(--surface));
+  border: 1px solid color-mix(in oklch, #e5484d 35%, transparent);
+  border-radius: 10px;
+  padding: 10px 14px;
+  color: #e5484d;
+  font-size: 14px;
+}
+
+/* ── 知识库检索 ── */
+.kb-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.kb-toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.kb-input {
+  flex: 1;
+  min-width: 220px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: inherit;
+  font-size: 14px;
+}
+.kb-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.btn-ghost {
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 14px;
+}
+.btn-ghost:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.kb-rebuild {
+  font-size: 13px;
+  color: var(--muted);
+}
+.kb-empty {
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px dashed var(--border);
+  color: var(--muted);
+  text-align: center;
+  font-size: 14px;
+}
+.kb-hits {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.kb-hit {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.kb-hit:hover {
+  border-color: var(--accent);
+  box-shadow: 0 2px 8px color-mix(in oklch, var(--accent) 15%, transparent);
+}
+.kb-badge {
+  flex-shrink: 0;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  margin-top: 2px;
+}
+.kb-project { background: color-mix(in oklch, #3b82f6 18%, transparent); color: #3b82f6; }
+.kb-task { background: color-mix(in oklch, #a855f7 18%, transparent); color: #a855f7; }
+.kb-note { background: color-mix(in oklch, #22c55e 18%, transparent); color: #22c55e; }
+.kb-skill { background: color-mix(in oklch, #f59e0b 18%, transparent); color: #f59e0b; }
+.kb-hit-body { min-width: 0; }
+.kb-hit-title {
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 2px;
+}
+.kb-hit-snippet {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.kb-hit-snippet mark {
+  background: var(--accent-soft);
+  color: var(--accent);
+  padding: 0 2px;
+  border-radius: 3px;
+}

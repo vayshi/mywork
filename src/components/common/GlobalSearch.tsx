@@ -44,8 +44,8 @@ export default function GlobalSearch({ onClose, onNavigate }: GlobalSearchProps)
   async function loadDefaultResults() {
     const items: SearchResult[] = [
       { id: 'cmd-new', title: '新建项目', subtitle: '快速创建一个新项目', category: 'command', action: () => onNavigate?.('projects') },
-      { id: 'cmd-task', title: '新建任务', subtitle: '在当前项目中添加任务', category: 'command' },
-      { id: 'cmd-note', title: '新建笔记', subtitle: '在写作室中创建新文件', category: 'command' },
+      { id: 'cmd-task', title: '新建任务', subtitle: '切换到项目计划添加任务', category: 'command', action: () => onNavigate?.('projects') },
+      { id: 'cmd-note', title: '新建笔记', subtitle: '切换到写作室创建新文件', category: 'command', action: () => onNavigate?.('writing') },
     ];
     setResults(items);
     setSelectedIdx(0);
