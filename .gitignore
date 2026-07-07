@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.qa-dist/
 src-tauri/target/
 Personal OS.exe
 Personal OS.exe.WebView2/

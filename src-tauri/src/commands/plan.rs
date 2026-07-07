@@ -93,3 +93,49 @@ pub(crate) async fn build_plan_from_provider(
     let json = extract_json(&raw);
     serde_json::from_str(&json).map_err(|e| format!("Bad JSON: {}", e))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_json_fenced() {
+        let raw = "好的，计划如下：\n```json\n{\"title\":\"项目\",\"phases\":[]}\n```\n完成";
+        let j = extract_json(raw);
+        assert!(j.contains("\"title\""), "应提取围栏内 JSON，实际: {j}");
+        assert!(!j.contains("```"), "不应包含围栏标记");
+    }
+
+    #[test]
+    fn test_extract_json_bare_balanced() {
+        let raw = "闲聊一下 {\"a\":1} 后面还有文字";
+        let j = extract_json(raw);
+        assert_eq!(j, "{\"a\":1}", "应提取首个平衡大括号内容，实际: {j}");
+    }
+
+    #[test]
+    fn test_extract_json_nested_braces() {
+        let raw = "prefix {\"a\":{\"b\":{\"c\":3}}} suffix";
+        let j = extract_json(raw);
+        assert_eq!(j, "{\"a\":{\"b\":{\"c\":3}}}", "嵌套大括号应正确配平，实际: {j}");
+    }
+
+    #[test]
+    fn test_extract_json_garbage_returns_trimmed() {
+        let raw = "  这根本不是 json   ";
+        let j = extract_json(raw);
+        assert_eq!(j, "这根本不是 json", "无 JSON 时返回去空格原文，实际: {j}");
+    }
+
+    #[test]
+    fn test_extract_json_cli_noise_prefix() {
+        // 模拟 CLI 在 JSON 前输出了日志行
+        let raw = "Loading model...\nThinking...\n{\"title\":\"X\",\"phases\":[{\"title\":\"P\",\"tasks\":[]}]}";
+        let j = extract_json(raw);
+        assert!(
+            j.starts_with('{') && j.ends_with('}'),
+            "应跳过 CLI 噪声并提取 JSON 对象，实际: {j}"
+        );
+        assert!(serde_json::from_str::<serde_json::Value>(&j).is_ok(), "提取结果应可被解析");
+    }
+}

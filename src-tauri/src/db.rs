@@ -264,7 +264,7 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
             title,         -- 标题/名称
             body,          -- 可检索正文
             project_id,    -- 便于按项目过滤（可空）
-            tokenize='unicode61'
+            tokenize='trigram'  -- 三元组分词：支持中文/CJK 子串检索（unicode61 不切分中文）
         );
         ",
     )?;

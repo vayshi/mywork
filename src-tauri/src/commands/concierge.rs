@@ -53,9 +53,11 @@ pub async fn concierge_plan(nl: String) -> Result<ConciergePlan, String> {
 }
 
 /// 把计划落库为真实项目/任务；支持部分采纳（selected）。
-#[tauri::command]
-pub async fn create_project_from_plan(
-    state: State<'_, AppState>,
+/// 行为逐字镜像 run_decompose（owner='AI'、task_mains status='pending'、task_subs completed=0、
+/// sort_order=下标），并写 task_activity_log（actor='agent'）以满足 P0-3 审计，最后挂
+/// state.mark_sentinel_dirty()。
+pub fn create_project_from_plan_impl(
+    state: &AppState,
     plan: ConciergePlan,
     selected: Option<PlanSelection>,
 ) -> Result<Project, String> {
@@ -78,6 +80,7 @@ pub async fn create_project_from_plan(
     };
 
     for (pi, ph) in plan.phases.iter().enumerate() {
+        // 阶段入选：全选 或 显式勾选
         let phase_selected =
             full || selected.as_ref().map(|s| s.phases.contains(&pi)).unwrap_or(false);
         if !phase_selected {
@@ -90,11 +93,12 @@ pub async fn create_project_from_plan(
         )
         .map_err(|e| e.to_string())?;
 
+        // 任务入选：必须所属阶段已入选；全选 或 tasks 为空(整阶段采纳) 或 显式勾选
         for (ti, t) in ph.tasks.iter().enumerate() {
             let task_selected = full
                 || selected
                     .as_ref()
-                    .map(|s| s.tasks.iter().any(|(spi, sti)| *spi == pi && *sti == ti))
+                    .map(|s| s.tasks.is_empty() || s.tasks.iter().any(|(spi, sti)| *spi == pi && *sti == ti))
                     .unwrap_or(false);
             if !task_selected {
                 continue;
@@ -137,4 +141,178 @@ pub async fn create_project_from_plan(
         due_date,
         progress,
     })
+}
+
+#[tauri::command]
+pub async fn create_project_from_plan(
+    state: State<'_, AppState>,
+    plan: ConciergePlan,
+    selected: Option<PlanSelection>,
+) -> Result<Project, String> {
+    create_project_from_plan_impl(&state, plan, selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{init_database, AppState};
+    use rusqlite::Connection;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::Notify;
+
+    fn test_state() -> AppState {
+        let conn = Connection::open_in_memory().unwrap();
+        init_database(&conn).unwrap();
+        AppState {
+            db: Mutex::new(conn),
+            sentinel_dirty: Arc::new(AtomicBool::new(false)),
+            sentinel_notify: Arc::new(Notify::new()),
+            sentinel_enabled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn sample_plan() -> ConciergePlan {
+        ConciergePlan {
+            title: "网站重构".to_string(),
+            description: "把旧站点迁移到新架构".to_string(),
+            phases: vec![
+                ConciergePhase {
+                    title: "设计".to_string(),
+                    tasks: vec![ConciergeTask {
+                        title: "画原型".to_string(),
+                        subs: vec![ConciergeSub {
+                            title: "首页原型".to_string(),
+                            assignee: Some("AI".to_string()),
+                            due: None,
+                        }],
+                    }],
+                },
+                ConciergePhase {
+                    title: "开发".to_string(),
+                    tasks: vec![ConciergeTask {
+                        title: "写前端".to_string(),
+                        subs: vec![ConciergeSub {
+                            title: "组件化".to_string(),
+                            assignee: None,
+                            due: None,
+                        }],
+                    }],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn test_create_project_full_adoption_writes_rows_and_agent_audit() {
+        let state = test_state();
+        let p = sample_plan();
+        let proj = create_project_from_plan_impl(&state, p, None).unwrap();
+
+        assert_eq!(proj.title, "网站重构");
+        assert_eq!(proj.owner, "AI");
+
+        let db = state.db.lock().unwrap();
+        let projects: i32 = db.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0)).unwrap();
+        assert_eq!(projects, 1);
+        let phases: i32 = db.query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0)).unwrap();
+        assert_eq!(phases, 2, "全选应落库 2 个阶段");
+        let mains: i32 = db.query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0)).unwrap();
+        assert_eq!(mains, 2, "全选应落库 2 个主任务");
+        let subs: i32 = db.query_row("SELECT COUNT(*) FROM task_subs", [], |r| r.get(0)).unwrap();
+        assert_eq!(subs, 2, "全选应落库 2 个子任务");
+        let agent_logs: i32 = db
+            .query_row(
+                "SELECT COUNT(*) FROM task_activity_log WHERE actor='agent'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(agent_logs, 2, "每个被代建子任务应记一笔 actor='agent'");
+        // P0-3：代建子任务 status 应为 pending
+        let pending: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_mains WHERE status='pending'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pending, 2);
+        drop(db);
+
+        // 哨兵默认关闭 → 代建不应触发脏标记（零后台活动）
+        assert!(
+            !state.sentinel_dirty.load(Ordering::SeqCst),
+            "哨兵关闭时 mark_sentinel_dirty 不应置脏"
+        );
+    }
+
+    #[test]
+    fn test_create_project_partial_adoption_only_selected_phase() {
+        let state = test_state();
+        let p = sample_plan();
+        // 仅采纳第 0 个阶段（设计）
+        let selected = PlanSelection {
+            phases: vec![0],
+            tasks: vec![],
+        };
+        let proj = create_project_from_plan_impl(&state, p, Some(selected)).unwrap();
+        assert_eq!(proj.title, "网站重构");
+
+        let db = state.db.lock().unwrap();
+        let phases: i32 = db.query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0)).unwrap();
+        assert_eq!(phases, 1, "部分采纳应只落库选中的 1 个阶段");
+        let mains: i32 = db.query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0)).unwrap();
+        assert_eq!(mains, 1);
+        let subs: i32 = db.query_row("SELECT COUNT(*) FROM task_subs", [], |r| r.get(0)).unwrap();
+        assert_eq!(subs, 1);
+        let agent_logs: i32 = db
+            .query_row(
+                "SELECT COUNT(*) FROM task_activity_log WHERE actor='agent'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(agent_logs, 1, "部分采纳只应记 1 笔 agent 审计");
+        drop(db);
+    }
+
+    #[test]
+    fn test_create_project_partial_adoption_specific_task() {
+        let state = test_state();
+        let p = sample_plan();
+        // 采纳阶段 1，但仅勾选其中的 task (1,0) —— 该 task 的父阶段必须入选才能落库
+        let selected = PlanSelection {
+            phases: vec![1],
+            tasks: vec![(1, 0)],
+        };
+        create_project_from_plan_impl(&state, p, Some(selected)).unwrap();
+
+        let db = state.db.lock().unwrap();
+        // 仅阶段 1 入选（阶段 0 未勾选）
+        let phases: i32 = db.query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0)).unwrap();
+        assert_eq!(phases, 1, "仅采纳勾选的阶段 1，阶段 0 不落库");
+        // 阶段 1 内仅 task (1,0) 入选，阶段 1 的另一个 task 不入选
+        let mains: i32 = db.query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0)).unwrap();
+        assert_eq!(mains, 1, "应只落库选中的 1 个主任务");
+        let subs: i32 = db.query_row("SELECT COUNT(*) FROM task_subs", [], |r| r.get(0)).unwrap();
+        assert_eq!(subs, 1);
+        let agent_logs: i32 = db
+            .query_row(
+                "SELECT COUNT(*) FROM task_activity_log WHERE actor='agent'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(agent_logs, 1, "仅 1 笔 agent 审计");
+        drop(db);
+    }
+
+    #[test]
+    fn test_create_project_sentinel_enabled_triggers_dirty() {
+        let state = test_state();
+        state.set_sentinel_enabled(true);
+        let p = sample_plan();
+        create_project_from_plan_impl(&state, p, None).unwrap();
+        assert!(
+            state.sentinel_dirty.load(Ordering::SeqCst),
+            "哨兵开启时代建应触发脏标记，驱动后台扫描"
+        );
+    }
 }
