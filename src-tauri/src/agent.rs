@@ -35,13 +35,6 @@ pub struct RiskFinding {
     pub created_at: String,
 }
 
-#[derive(Debug, Serialize, Clone)]
-pub struct AgentPermission {
-    pub tool_name: String,
-    /// read_only | suggest | exec_confirm | exec_trusted | forbidden
-    pub level: String,
-}
-
 // ═══════════════════════════════════════════════════════════
 // 双轨健康度：本地规则气压表（always-on，零 LLM）
 //   compute_health = 钳[4,100](100 − 逾期×22 − 临期≤2d×9 − AI高/中/低 14/7/3)
@@ -441,50 +434,6 @@ pub fn set_sentinel_enabled(state: State<AppState>, enabled: bool) -> Result<(),
     if enabled && !was_enabled {
         state.mark_sentinel_dirty();
     }
-    Ok(())
-}
-
-// ── 权限矩阵（P0-3 底座，供 P1 代执行使用）──
-const DEFAULT_PERMISSIONS: &[(&str, &str)] = &[
-    ("sentinel", "suggest"),
-    ("planning", "suggest"),
-    ("review", "suggest"),
-    ("knowledge_write", "suggest"),
-    ("work_exec", "forbidden"),
-];
-
-#[tauri::command]
-pub fn get_agent_permissions(state: State<AppState>) -> Result<Vec<AgentPermission>, String> {
-    let db = state.db.lock().map_err(|e| e.to_string())?;
-    for (tool, level) in DEFAULT_PERMISSIONS {
-        let _ = db.execute(
-            "INSERT OR IGNORE INTO agent_permissions (tool_name, level) VALUES (?1, ?2)",
-            rusqlite::params![tool, level],
-        );
-    }
-    let mut stmt = db
-        .prepare("SELECT tool_name, level FROM agent_permissions ORDER BY tool_name")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| Ok(AgentPermission { tool_name: r.get(0)?, level: r.get(1)? }))
-        .map_err(|e| e.to_string())?
-        .filter_map(|r| r.ok())
-        .collect();
-    Ok(rows)
-}
-
-#[tauri::command]
-pub fn set_agent_permission(state: State<AppState>, tool: String, level: String) -> Result<(), String> {
-    let allowed = ["read_only", "suggest", "exec_confirm", "exec_trusted", "forbidden"];
-    if !allowed.contains(&level.as_str()) {
-        return Err(format!("Invalid permission level '{}'", level));
-    }
-    let db = state.db.lock().map_err(|e| e.to_string())?;
-    db.execute(
-        "INSERT OR REPLACE INTO agent_permissions (tool_name, level) VALUES (?1, ?2)",
-        rusqlite::params![tool, level],
-    )
-    .map_err(|e| e.to_string())?;
     Ok(())
 }
 

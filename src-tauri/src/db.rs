@@ -158,6 +158,7 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
         INSERT OR IGNORE INTO settings (key, value) VALUES ('workspace_root', '');
         INSERT OR IGNORE INTO settings (key, value) VALUES ('skills_root', '');
         INSERT OR IGNORE INTO settings (key, value) VALUES ('review_root', '');
+        INSERT OR IGNORE INTO settings (key, value) VALUES ('writing_root', '');
 
         CREATE INDEX IF NOT EXISTS idx_task_subs_main_id ON task_subs(main_id);
         CREATE INDEX IF NOT EXISTS idx_task_subs_due_date ON task_subs(due_date);
@@ -199,25 +200,6 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
             duration_sec INTEGER NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS reading_books (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            author TEXT DEFAULT '',
-            cover_url TEXT DEFAULT '',
-            total_pages INTEGER DEFAULT 0,
-            current_page INTEGER DEFAULT 0,
-            created_at TEXT DEFAULT (datetime('now'))
-        );
-
-        CREATE TABLE IF NOT EXISTS reading_sessions (
-            id TEXT PRIMARY KEY,
-            book_id TEXT NOT NULL REFERENCES reading_books(id) ON DELETE CASCADE,
-            started_at TEXT NOT NULL,
-            duration_sec INTEGER NOT NULL,
-            from_page INTEGER DEFAULT 0,
-            to_page INTEGER DEFAULT 0
-        );
-
         CREATE TABLE IF NOT EXISTS countdowns (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
@@ -226,16 +208,9 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
             sort_order INTEGER DEFAULT 0
         );
 
-        CREATE TABLE IF NOT EXISTS heatmap_records (
-            date TEXT PRIMARY KEY,
-            value REAL DEFAULT 0.0,
-            label TEXT DEFAULT ''
-        );
-
         CREATE INDEX IF NOT EXISTS idx_dashboard_cards_section_id ON dashboard_cards(section_id);
         CREATE INDEX IF NOT EXISTS idx_pomodoro_sessions_started_at ON pomodoro_sessions(started_at);
         CREATE INDEX IF NOT EXISTS idx_pomodoro_sessions_task_sub_id ON pomodoro_sessions(task_sub_id);
-        CREATE INDEX IF NOT EXISTS idx_reading_sessions_book_id ON reading_sessions(book_id);
         CREATE INDEX IF NOT EXISTS idx_countdowns_source_project_id ON countdowns(source_project_id);
 
         -- ── Agent / Sentinel (P0 AI 原生地基) ──
@@ -252,20 +227,51 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
             dismissed INTEGER DEFAULT 0
         );
 
-        CREATE TABLE IF NOT EXISTS agent_permissions (
-            tool_name TEXT PRIMARY KEY,
-            level TEXT NOT NULL DEFAULT 'suggest'   -- read_only | suggest | exec_confirm | exec_trusted | forbidden
-        );
-
         -- ── FTS5 知识库（P1-4 本地全文检索）──
         CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(
-            source_type,   -- 'project' | 'task' | 'note' | 'skill'
+            source_type,   -- 'project' | 'task' | 'note' | 'skill' | 'learning' | 'decision' | 'strategy'
             source_id,     -- 对应表主键
             title,         -- 标题/名称
             body,          -- 可检索正文
             project_id,    -- 便于按项目过滤（可空）
             tokenize='trigram'  -- 三元组分词：支持中文/CJK 子串检索（unicode61 不切分中文）
         );
+
+        -- ── P1-3 记忆库：AI 从写作室/复盘中沉淀的可复用知识 ──
+        CREATE TABLE IF NOT EXISTS learnings (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            content TEXT DEFAULT '',
+            source_file TEXT DEFAULT '',
+            tags TEXT DEFAULT '[]',              -- JSON 数组字符串
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS decisions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            rationale TEXT DEFAULT '',            -- 决策理由
+            alternatives TEXT DEFAULT '[]',       -- JSON 数组：被考虑的备选方案
+            source_file TEXT DEFAULT '',
+            status TEXT DEFAULT 'active',         -- active | superseded | archived
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS strategy_docs (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            content TEXT DEFAULT '',
+            category TEXT DEFAULT '_uncategorized',
+            source_file TEXT DEFAULT '',
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_learnings_created ON learnings(created_at);
+        CREATE INDEX IF NOT EXISTS idx_decisions_status ON decisions(status);
+        CREATE INDEX IF NOT EXISTS idx_strategy_docs_category ON strategy_docs(category);
         ",
     )?;
 
@@ -273,6 +279,10 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
     ensure_skills_schema(conn)?;
     // ── 容错迁移：为已存在的 projects 任务表补充 v1.2 新字段 ──
     ensure_projects_schema(conn)?;
+    // ── 工作台「项目工作区」固定分区 + 项目节点卡片字段容错迁移 ──
+    ensure_dashboard_schema(conn)?;
+    // ── P1-3 记忆库三表容错迁移 ──
+    ensure_memory_schema(conn)?;
 
     // 确保「未分类」内置泳道存在
     conn.execute(
@@ -354,6 +364,54 @@ pub fn ensure_projects_schema(conn: &Connection) -> Result<(), rusqlite::Error> 
         [],
     )?;
 
+    Ok(())
+}
+
+/// 工作台 schema 容错迁移：为 dashboard_sections 补 is_fixed，为 dashboard_cards 补 source_project_id。
+/// 供「项目工作区」固定分区 + 「项目节点」绑定卡片使用。
+pub fn ensure_dashboard_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    add_column_if_missing(conn, "dashboard_sections", "is_fixed", "INTEGER DEFAULT 0")?;
+    add_column_if_missing(conn, "dashboard_cards", "source_project_id", "TEXT DEFAULT ''")?;
+    Ok(())
+}
+
+/// P1-3 记忆库 schema 容错迁移：确保 learnings/decisions/strategy_docs 三张表存在。
+/// CREATE TABLE IF NOT EXISTS 在 init_database 已声明，此处独立兜底（防止 init 静默失败）。
+pub fn ensure_memory_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS learnings (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            content TEXT DEFAULT '',
+            source_file TEXT DEFAULT '',
+            tags TEXT DEFAULT '[]',
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS decisions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            rationale TEXT DEFAULT '',
+            alternatives TEXT DEFAULT '[]',
+            source_file TEXT DEFAULT '',
+            status TEXT DEFAULT 'active',
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS strategy_docs (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            content TEXT DEFAULT '',
+            category TEXT DEFAULT '_uncategorized',
+            source_file TEXT DEFAULT '',
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_learnings_created ON learnings(created_at);
+        CREATE INDEX IF NOT EXISTS idx_decisions_status ON decisions(status);
+        CREATE INDEX IF NOT EXISTS idx_strategy_docs_category ON strategy_docs(category);
+        ",
+    )?;
     Ok(())
 }
 

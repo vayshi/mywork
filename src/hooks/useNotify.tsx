@@ -1,7 +1,7 @@
 import { useState, useCallback, createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
 
-export interface Notification {
+interface Notification {
   id: string;
   message: string;
   type: 'info' | 'success' | 'error';

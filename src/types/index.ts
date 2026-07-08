@@ -62,8 +62,6 @@ export interface TaskRelation {
 
 // ── Kanban Types ───────────────────────────────────────
 
-export type KanbanColumn = 'todo' | 'in_progress' | 'done';
-
 export interface KanbanCard {
   id: string;
   project_id: string;
@@ -104,14 +102,6 @@ export interface Bookmark {
   sort_order: number;
 }
 
-// ── Review Types ───────────────────────────────────────
-
-export interface Review {
-  date: string;
-  file_path: string;
-  template_used: string;
-}
-
 // ── Filesystem Types ───────────────────────────────────
 
 export interface FsEntry {
@@ -119,14 +109,6 @@ export interface FsEntry {
   path: string;
   is_dir: boolean;
   children: FsEntry[];
-}
-
-// ── Settings Types ─────────────────────────────────────
-
-export interface AppSettings {
-  workspace_root: string;
-  skills_root: string;
-  review_root: string;
 }
 
 // ── Dashboard Types (Apex Dashboard integration) ───────

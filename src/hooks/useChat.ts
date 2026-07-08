@@ -2,14 +2,14 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { chatExecute } from '@/services/tauri';
 
-export interface ChatMessage {
+interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   timestamp: number;
 }
 
-export interface UseChatReturn {
+interface UseChatReturn {
   messages: ChatMessage[];
   sendMessage: (text: string) => Promise<void>;
   clearMessages: () => void;

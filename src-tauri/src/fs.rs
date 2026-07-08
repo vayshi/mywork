@@ -2,8 +2,7 @@ use crate::db::{get_setting_sync, AppState};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use tauri::AppHandle;
-use tauri::{Manager, State};
+use tauri::State;
 
 /// Default cap on the total number of entries returned by `read_directory_tree`.
 /// Prevents runaway memory/CPU when the user points the file tree at a huge
@@ -149,7 +148,7 @@ pub fn validate_path(path_str: &str, root: &Path) -> Result<PathBuf, String> {
 pub fn get_allowed_roots(state: &AppState) -> Result<Vec<PathBuf>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     let mut roots = Vec::new();
-    for key in &["workspace_root", "review_root", "skills_root"] {
+    for key in &["workspace_root", "review_root", "skills_root", "writing_root"] {
         if let Ok(val) = get_setting_sync(&conn, key) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
@@ -321,18 +320,6 @@ pub fn parse_frontmatter_internal(content: &str) -> (String, String) {
     (json, body)
 }
 
-#[tauri::command]
-pub fn parse_frontmatter(content: String) -> Result<(String, String), String> {
-    Ok(parse_frontmatter_internal(&content))
-}
-
-/// Get the app's data directory for storing user data
-#[tauri::command]
-pub fn get_app_data_dir(app: AppHandle) -> Result<String, String> {
-    let path = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    Ok(path.to_string_lossy().to_string())
-}
-
 /// Lightweight entry returned by `walk_dir_for_md`.
 pub struct MdEntry {
     pub path: String,
@@ -359,9 +346,6 @@ pub fn walk_dir_for_md(dir: &Path, depth: u32) -> Result<Vec<MdEntry>, String> {
     }
     Ok(results)
 }
-
-/// Resolve the workspace root from the settings table.
-///
 
 #[cfg(test)]
 mod tests {
