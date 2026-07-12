@@ -1,5 +1,8 @@
 use std::io::BufRead;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Unified trait for AI CLI providers.
 pub trait AiProvider: Send + Sync {
@@ -13,17 +16,80 @@ pub trait AiProvider: Send + Sync {
     fn is_available(&self) -> bool;
 }
 
+/// AI CLI 子进程的最长允许运行时间（5 分钟）。
+const AI_CLI_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Build a child process for the given CLI command and arguments.
 /// Returns (child, stdout_reader).
+///
+/// 在独立线程中并发消费 stderr，避免管道缓冲写满后子进程阻塞导致死锁。
+/// 同时对子进程施加 5 分钟超时，防止 AI CLI 挂起耗尽 tokio 阻塞线程池。
+///
+/// 超时实现：看门狗线程 sleep 后 kill child。kill 后 stdout 管道关闭，
+/// reader.lines() 阻塞迭代器返回 None 退出循环，从而解决「子进程无 stdout
+/// 输出且不退出」时循环内超时检查无法触发的问题。
 fn spawn_and_stream(cmd: &str, args: &[&str], on_line: &dyn Fn(String)) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    log::info!(
+        "[adapter] AI CLI start: cmd={} args_count={}",
+        cmd,
+        args.len()
+    );
     let mut child = Command::new(cmd)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Failed to start {}: {}", cmd, e))?;
+        .map_err(|e| {
+            let err = format!("Failed to start {}: {}", cmd, e);
+            log::error!(
+                "[adapter] AI CLI failed: cmd={} duration_ms={} error={}",
+                cmd,
+                start.elapsed().as_millis(),
+                err
+            );
+            err
+        })?;
 
-    if let Some(stdout) = child.stdout.take() {
+    // take stdout/stderr（在包入 Arc<Mutex> 前，避免后续 lock 竞争）
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    // stderr 独立线程消费，防止管道死锁
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(stderr) = stderr {
+            use std::io::Read;
+            let _ = std::io::BufReader::new(stderr).read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    // child 包入 Arc<Mutex> 供看门狗线程跨线程 kill
+    let child = Arc::new(Mutex::new(child));
+    let timed_out = Arc::new(AtomicBool::new(false));
+
+    // 看门狗线程：sleep 超时后检查子进程是否仍在运行，是则 kill
+    let watchdog_child = child.clone();
+    let watchdog_timed_out = timed_out.clone();
+    let watchdog = std::thread::spawn(move || {
+        std::thread::sleep(AI_CLI_TIMEOUT);
+        let mut guard = match watchdog_child.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        match guard.try_wait() {
+            Ok(Some(_)) => {} // 子进程已退出，无需 kill
+            Ok(None) => {
+                let _ = guard.kill();
+                watchdog_timed_out.store(true, Ordering::SeqCst);
+            }
+            Err(_) => {}
+        }
+    });
+
+    // stdout 循环：看门狗 kill 后 stdout 管道关闭，lines() 返回 None 退出
+    if let Some(stdout) = stdout {
         let reader = std::io::BufReader::new(stdout);
         for line in reader.lines() {
             match line {
@@ -33,28 +99,53 @@ fn spawn_and_stream(cmd: &str, args: &[&str], on_line: &dyn Fn(String)) -> Resul
         }
     }
 
-    let status = child.wait().map_err(|e| e.to_string())?;
-    if !status.success() {
-        // 子进程退出码非 0：收集 stderr 并返回 Err，让上层走 fallback
-        let err = if let Some(stderr) = child.stderr.take() {
-            std::io::BufReader::new(stderr)
-                .lines()
-                .map_while(|r| r.ok())
-                .collect::<Vec<_>>()
-                .join("\n")
-                .trim()
-                .to_string()
-        } else {
-            String::new()
-        };
-        return Err(format!(
-            "{} exited with code {}: {}",
+    // 等待子进程退出（kill 后会很快退出；正常完成时立即返回）
+    let status = {
+        let mut guard = child.lock().map_err(|e| e.to_string())?;
+        guard.wait().map_err(|e| e.to_string())?
+    };
+    let stderr_output = stderr_handle.join().unwrap_or_default();
+
+    // 看门狗线程可能仍在 sleep（未超时场景），detach 它
+    // 它会在 sleep 结束后 try_wait 发现已退出，直接返回
+    drop(watchdog);
+
+    if timed_out.load(Ordering::SeqCst) {
+        log::error!(
+            "[adapter] AI CLI timeout: cmd={} duration_ms={}",
             cmd,
-            status.code().unwrap_or(-1),
-            err
+            start.elapsed().as_millis()
+        );
+        return Err(format!(
+            "{} timed out after {}s",
+            cmd,
+            AI_CLI_TIMEOUT.as_secs()
         ));
     }
 
+    if !status.success() {
+        let exit_code = status.code().unwrap_or(-1);
+        let err = format!(
+            "{} exited with code {}: {}",
+            cmd,
+            exit_code,
+            stderr_output.trim()
+        );
+        log::error!(
+            "[adapter] AI CLI failed: cmd={} duration_ms={} exit={} error={}",
+            cmd,
+            start.elapsed().as_millis(),
+            exit_code,
+            stderr_output.trim()
+        );
+        return Err(err);
+    }
+
+    log::info!(
+        "[adapter] AI CLI done: cmd={} duration_ms={} exit=0",
+        cmd,
+        start.elapsed().as_millis()
+    );
     Ok(())
 }
 
@@ -176,7 +267,298 @@ pub fn build_providers() -> Vec<Box<dyn AiProvider>> {
 
 /// 返回第一个可用的 AI 提供者，无可用时返回 None。
 pub fn first_available_provider() -> Option<Box<dyn AiProvider>> {
-    build_providers()
-        .into_iter()
-        .find(|p| p.is_available())
+    build_providers().into_iter().find(|p| p.is_available())
+}
+
+/// 执行 AI Provider 调用并捕获流式输出，统一错误处理。
+///
+/// 收敛 bookmarks / plan / skills 中重复的 `spawn_blocking + Arc<Mutex<String>>
+/// + 流式回调 + 错误捕获` 模板。行为约定：
+/// - `on_line`：可选流式回调，每收到一行均触发一次（用于前端实时展示）。
+/// - 所有行拼接进内部缓冲区，行间以 `\n` 分隔（无尾随换行）。
+/// - 错误策略：仅当「CLI 执行报错且零输出」时把错误上抛；有输出则尽量返回，
+///   容忍 CLI 噪声（与各调用点原有逻辑保持一致）。
+pub async fn run_provider_capture(
+    provider: Box<dyn AiProvider>,
+    prompt: &str,
+    on_line: Option<Arc<dyn Fn(String) + Send + Sync>>,
+) -> Result<String, String> {
+    let provider_name = provider.name().to_string();
+    let prompt_bytes = prompt.len();
+    let start = std::time::Instant::now();
+    log::info!(
+        "[adapter] AI CLI start: provider={} prompt_bytes={}",
+        provider_name,
+        prompt_bytes
+    );
+    let captured: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let captured_clone = captured.clone();
+    let exec_result: Arc<Mutex<Result<(), String>>> = Arc::new(Mutex::new(Ok(())));
+    let exec_result_clone = exec_result.clone();
+    let prompt_owned = prompt.to_string();
+    let on_line_clone = on_line.clone();
+    tokio::task::spawn_blocking(move || {
+        let r = provider.execute(&prompt_owned, &|line: String| {
+            if let Some(cb) = &on_line_clone {
+                cb(line.clone());
+            }
+            if let Ok(mut o) = captured_clone.lock() {
+                if !o.is_empty() {
+                    o.push('\n');
+                }
+                o.push_str(&line);
+            }
+        });
+        if let Ok(mut g) = exec_result_clone.lock() {
+            *g = r;
+        }
+    })
+    .await
+    .map_err(|e| {
+        let err = e.to_string();
+        log::error!(
+            "[adapter] AI CLI failed: provider={} duration_ms={} error=spawn_blocking: {}",
+            provider_name,
+            start.elapsed().as_millis(),
+            err
+        );
+        err
+    })?;
+
+    let raw = captured
+        .lock()
+        .map_err(|e| {
+            let err = e.to_string();
+            log::error!(
+                "[adapter] AI CLI failed: provider={} duration_ms={} error=captured lock: {}",
+                provider_name,
+                start.elapsed().as_millis(),
+                err
+            );
+            err
+        })?
+        .clone();
+    let exec = exec_result.lock().map_err(|e| {
+        let err = e.to_string();
+        log::error!(
+            "[adapter] AI CLI failed: provider={} duration_ms={} error=exec_result lock: {}",
+            provider_name,
+            start.elapsed().as_millis(),
+            err
+        );
+        err
+    })?;
+    match &*exec {
+        Ok(()) => {
+            log::info!(
+                "[adapter] AI CLI done: provider={} duration_ms={} stdout_lines={}",
+                provider_name,
+                start.elapsed().as_millis(),
+                raw.lines().count()
+            );
+            Ok(raw)
+        }
+        Err(e) if raw.trim().is_empty() => {
+            log::error!(
+                "[adapter] AI CLI failed: provider={} duration_ms={} error={}",
+                provider_name,
+                start.elapsed().as_millis(),
+                e
+            );
+            Err(e.clone())
+        }
+        Err(_) => {
+            log::warn!(
+                "[adapter] AI CLI done with errors: provider={} duration_ms={} stdout_lines={} (returning partial output)",
+                provider_name,
+                start.elapsed().as_millis(),
+                raw.lines().count()
+            );
+            Ok(raw)
+        }
+    }
+}
+
+// ═══════ Provider 预设（供设置页下拉框使用）═══════
+// 数据来源：cc-switch 项目（https://github.com/farion1231/cc-switch）+ 主流厂商官方文档
+// 精选主流供应商，覆盖国际 + 国内主流，供前端选择后自动带出 base_url 和模型列表。
+
+use serde::Serialize;
+
+/// Provider 预设项：包含供应商元信息 + 默认 base_url + 推荐模型列表。
+#[derive(Debug, Clone, Serialize)]
+pub struct ProviderPreset {
+    /// 供应商 ID（如 "anthropic"、"openai"）
+    pub id: String,
+    /// 显示名称（如 "Anthropic (Claude)"）
+    pub name: String,
+    /// API 协议类型：anthropic / openai / gemini
+    pub protocol: String,
+    /// 默认 base_url
+    pub base_url: String,
+    /// 申请 API Key 的网址
+    pub api_key_url: String,
+    /// 推荐模型列表
+    pub models: Vec<String>,
+}
+
+/// 返回所有预置供应商列表（静态数据，编译期常量）。
+/// 模型列表来源：cc-switch 项目（https://github.com/farion1231/cc-switch）2026-07 最新数据。
+pub fn list_provider_presets() -> Vec<ProviderPreset> {
+    vec![
+        ProviderPreset {
+            id: "anthropic".into(),
+            name: "Anthropic (Claude)".into(),
+            protocol: "anthropic".into(),
+            base_url: "https://api.anthropic.com".into(),
+            api_key_url: "https://console.anthropic.com/account/keys".into(),
+            models: vec![
+                "claude-sonnet-5".into(),
+                "claude-opus-4-8".into(),
+                "claude-haiku-4-5-20251001".into(),
+            ],
+        },
+        ProviderPreset {
+            id: "openai".into(),
+            name: "OpenAI (GPT)".into(),
+            protocol: "openai".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            api_key_url: "https://platform.openai.com/api-keys".into(),
+            models: vec![
+                "gpt-5.5".into(),
+                "gpt-5.4-mini".into(),
+                "o3".into(),
+                "o4-mini".into(),
+            ],
+        },
+        ProviderPreset {
+            id: "gemini".into(),
+            name: "Google Gemini".into(),
+            protocol: "gemini".into(),
+            base_url: "https://generativelanguage.googleapis.com".into(),
+            api_key_url: "https://aistudio.google.com/app/apikey".into(),
+            models: vec![
+                "gemini-3.5-flash".into(),
+                "gemini-3.5-pro".into(),
+                "gemini-2.5-flash".into(),
+            ],
+        },
+        ProviderPreset {
+            id: "deepseek".into(),
+            name: "DeepSeek (深度求索)".into(),
+            protocol: "openai".into(),
+            base_url: "https://api.deepseek.com".into(),
+            api_key_url: "https://platform.deepseek.com/api_keys".into(),
+            models: vec!["deepseek-v4-pro".into(), "deepseek-v4-flash".into()],
+        },
+        ProviderPreset {
+            id: "xai".into(),
+            name: "xAI (Grok)".into(),
+            protocol: "openai".into(),
+            base_url: "https://api.x.ai/v1".into(),
+            api_key_url: "https://console.x.ai".into(),
+            models: vec!["grok-4".into(), "grok-4-mini".into(), "grok-3".into()],
+        },
+        ProviderPreset {
+            id: "mistral".into(),
+            name: "Mistral AI".into(),
+            protocol: "openai".into(),
+            base_url: "https://api.mistral.ai/v1".into(),
+            api_key_url: "https://console.mistral.ai/api-keys".into(),
+            models: vec![
+                "mistral-large-2".into(),
+                "codestral-2".into(),
+                "mistral-small-3".into(),
+            ],
+        },
+        ProviderPreset {
+            id: "groq".into(),
+            name: "Groq (高速推理)".into(),
+            protocol: "openai".into(),
+            base_url: "https://api.groq.com/openai/v1".into(),
+            api_key_url: "https://console.groq.com/keys".into(),
+            models: vec![
+                "llama-4-scout-17b-16e-instruct".into(),
+                "llama-4-maverick-17b-128e-instruct".into(),
+                "qwen-3-235b-a22b".into(),
+            ],
+        },
+        ProviderPreset {
+            id: "zhipu".into(),
+            name: "智谱 GLM".into(),
+            protocol: "openai".into(),
+            base_url: "https://open.bigmodel.cn/api/paas/v4".into(),
+            api_key_url: "https://open.bigmodel.cn/usercenter/apikeys".into(),
+            models: vec!["glm-5.1".into(), "glm-5-flash".into(), "glm-4-air".into()],
+        },
+        ProviderPreset {
+            id: "moonshot".into(),
+            name: "月之暗面 (Kimi)".into(),
+            protocol: "openai".into(),
+            base_url: "https://api.moonshot.cn/v1".into(),
+            api_key_url: "https://platform.moonshot.cn/console/api-keys".into(),
+            models: vec![
+                "kimi-k2.7-code".into(),
+                "kimi-k2.5".into(),
+                "moonshot-v1-128k".into(),
+            ],
+        },
+        ProviderPreset {
+            id: "qwen".into(),
+            name: "阿里通义千问 (DashScope)".into(),
+            protocol: "openai".into(),
+            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            api_key_url: "https://bailian.console.aliyun.com/#/api-key".into(),
+            models: vec![
+                "qwen3-coder-plus".into(),
+                "qwen3-235b-a22b".into(),
+                "qwen-max".into(),
+            ],
+        },
+        ProviderPreset {
+            id: "volcengine".into(),
+            name: "火山引擎 (豆包)".into(),
+            protocol: "openai".into(),
+            base_url: "https://ark.cn-beijing.volces.com/api/v3".into(),
+            api_key_url: "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey".into(),
+            models: vec![
+                "doubao-seed-2-1-pro-260628".into(),
+                "doubao-pro-128k".into(),
+                "doubao-lite-32k".into(),
+            ],
+        },
+        ProviderPreset {
+            id: "siliconflow".into(),
+            name: "硅基流动 (SiliconFlow)".into(),
+            protocol: "openai".into(),
+            base_url: "https://api.siliconflow.cn/v1".into(),
+            api_key_url: "https://cloud.siliconflow.cn/account/ak".into(),
+            models: vec![
+                "Pro/MiniMaxAI/MiniMax-M2.7".into(),
+                "deepseek-ai/DeepSeek-V4-Pro".into(),
+                "Qwen/Qwen3-235B-A22B".into(),
+            ],
+        },
+        ProviderPreset {
+            id: "minimax".into(),
+            name: "MiniMax".into(),
+            protocol: "openai".into(),
+            base_url: "https://api.minimax.chat/v1".into(),
+            api_key_url:
+                "https://platform.minimaxi.com/user-center/basic-information/interface-key".into(),
+            models: vec!["MiniMax-M2.7".into(), "MiniMax-Text-01".into()],
+        },
+        ProviderPreset {
+            id: "openrouter".into(),
+            name: "OpenRouter (聚合网关)".into(),
+            protocol: "openai".into(),
+            base_url: "https://openrouter.ai/api/v1".into(),
+            api_key_url: "https://openrouter.ai/keys".into(),
+            models: vec![
+                "anthropic/claude-sonnet-5".into(),
+                "openai/gpt-5.5".into(),
+                "google/gemini-3.5-flash".into(),
+            ],
+        },
+    ]
 }

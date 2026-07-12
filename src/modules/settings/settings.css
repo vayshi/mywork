@@ -33,6 +33,18 @@
   line-height: 1.5;
 }
 
+.api-key-link {
+  color: var(--accent);
+  cursor: pointer;
+  margin-left: 8px;
+  text-decoration: underline;
+  font-weight: 500;
+}
+
+.api-key-link:hover {
+  opacity: 0.8;
+}
+
 /* ── Form ─────────────────────────────────────────────── */
 .form-row {
   display: flex;
@@ -60,6 +72,28 @@
 }
 
 .form-row input:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* ── Select ──────────────────────────────────────────── */
+.form-row select,
+.provider-select {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out),
+              box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.form-row select:focus,
+.provider-select:focus {
   border-color: var(--accent);
   outline: none;
   box-shadow: 0 0 0 3px var(--accent-soft);

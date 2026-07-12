@@ -1,8 +1,20 @@
 import { useState, useEffect } from 'react';
-import { getProjects, createProject, deleteProject, getHealthScores } from '@/services/tauri';
+import {
+  getProjects,
+  createProject,
+  deleteProject,
+  getHealthScores,
+  conciergePlan,
+  createProjectFromPlan,
+} from '@/services/tauri';
 import { ProgressBar } from '@/components/common';
 import type { Project, HealthScore } from '@/types';
 import { useAsyncData } from '@/hooks/useAsyncData';
+import { useConfirm } from '@/hooks/useConfirm';
+import { useNotify } from '@/hooks/useNotify';
+import { parseTags } from '@/utils/tags';
+import { formatDueDate, daysUntil } from '@/utils/date';
+import { logger } from '../../utils/logger';
 
 interface ProjectListProps {
   onSelectProject: (id: string) => void;
@@ -22,15 +34,18 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
   const [error, setError] = useState('');
   // 哨兵健康度（P0-1）：项目卡片徽标数据源
   const [health, setHealth] = useState<Record<string, HealthScore>>({});
+  const { confirm, dialog } = useConfirm();
+  const { notify } = useNotify();
 
   // 项目列表变化（含增删/重载）后刷新健康度
   useEffect(() => {
     getHealthScores()
       .then((list) => setHealth(Object.fromEntries(list.map((h) => [h.project_id, h]))))
-      .catch(() => {});
+      .catch((e) => { logger.warn('[projects] getHealthScores skipped:', e); });
   }, [projects]);
 
   // Open the create form when parent (Topbar / GlobalSearch) requests it
@@ -65,65 +80,63 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
       setShowForm(false);
       await reload();
     } catch (e) {
+      logger.error('[projects] createProject failed:', e);
       setError(`创建失败: ${e}`);
     }
     setSaving(false);
   }
 
+  // AI 拆解：以表单 title/description 为 prompt 调用 concierge_plan 生成结构化计划，
+  // 再经 create_project_from_plan 落库为带阶段/任务的项目，实现一键从想法到项目。
+  async function handleAiDecompose() {
+    const title = form.title.trim();
+    if (!title) return;
+    const desc = form.description.trim();
+    const input = desc ? `${title}\n${desc}` : title;
+    setAiLoading(true);
+    setError('');
+    try {
+      const plan = await conciergePlan(input);
+      await createProjectFromPlan(plan);
+      notify('AI 拆解完成，已创建项目', 'success');
+      setForm(EMPTY_FORM);
+      setShowForm(false);
+      await reload();
+    } catch (e) {
+      logger.error('[projects] aiDecompose failed:', e);
+      const msg = typeof e === 'string' ? e : `AI 拆解失败: ${e}`;
+      setError(msg);
+      notify(msg);
+    }
+    setAiLoading(false);
+  }
+
   async function handleDelete(id: string, e: React.MouseEvent) {
     e.stopPropagation();
-    if (!confirm('确定删除该项目及其所有任务？')) return;
+    const ok = await confirm({
+      title: '删除项目',
+      message: '确定删除该项目及其所有任务？',
+      danger: true,
+      confirmLabel: '删除',
+    });
+    if (!ok) return;
     try {
       await deleteProject(id);
       await reload();
     } catch (e2) {
+      logger.error('[projects] deleteProject failed:', e2);
       setError(`删除失败: ${e2}`);
-    }
-  }
-
-  // Parse tags from comma-separated string
-  function parseTags(tagStr: string): string[] {
-    return tagStr
-      .split(',')
-      .map((t) => t.trim())
-      .filter((t) => t.length > 0);
-  }
-
-  // Format due date for display
-  function formatDueDate(dateStr: string): string {
-    if (!dateStr) return '待定';
-    try {
-      const date = new Date(dateStr);
-      const today = new Date();
-      const diffTime = date.getTime() - today.getTime();
-      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-      
-      if (diffDays < 0) return `已逾期 ${Math.abs(diffDays)} 天`;
-      if (diffDays === 0) return '今天截止';
-      if (diffDays === 1) return '明天截止';
-      if (diffDays <= 7) return `${diffDays} 天后截止`;
-      
-      return date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
-    } catch {
-      return dateStr;
     }
   }
 
   // Determine due date status
   function getDueDateStatus(dateStr: string): 'overdue' | 'urgent' | 'normal' | 'none' {
     if (!dateStr) return 'none';
-    try {
-      const date = new Date(dateStr);
-      const today = new Date();
-      const diffTime = date.getTime() - today.getTime();
-      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-      
-      if (diffDays < 0) return 'overdue';
-      if (diffDays <= 3) return 'urgent';
-      return 'normal';
-    } catch {
-      return 'normal';
-    }
+    const days = daysUntil(dateStr);
+    if (!Number.isFinite(days)) return 'normal';
+    if (days < 0) return 'overdue';
+    if (days <= 3) return 'urgent';
+    return 'normal';
   }
 
   // Overall project status — combines progress & due date for the accent bar / badge
@@ -219,10 +232,29 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
           </div>
 
           <div className="form-actions">
-            <button className="btn btn-primary" onClick={handleCreate} disabled={saving}>
+            <button
+              className="btn btn-secondary ai-decompose-btn"
+              onClick={handleAiDecompose}
+              disabled={saving || aiLoading || !form.title.trim()}
+              title="根据标题与描述让 AI 自动拆解为带阶段与任务的项目"
+            >
+              {aiLoading ? (
+                <>
+                  <span className="ai-spinner" aria-hidden="true" />
+                  AI 拆解中…
+                </>
+              ) : (
+                <>🧠 AI 拆解</>
+              )}
+            </button>
+            <button className="btn btn-primary" onClick={handleCreate} disabled={saving || aiLoading}>
               {saving ? '创建中...' : '创建项目'}
             </button>
-            <button className="btn btn-secondary" onClick={() => { setShowForm(false); setError(''); }} disabled={saving}>
+            <button
+              className="btn btn-secondary"
+              onClick={() => { setShowForm(false); setError(''); }}
+              disabled={saving || aiLoading}
+            >
               取消
             </button>
           </div>
@@ -323,6 +355,7 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
           );
         })}
       </div>
+      {dialog}
     </div>
   );
 }

@@ -48,8 +48,17 @@ pub struct PlanSelection {
 /// 自然语言生成结构化计划，**不写库**。
 #[tauri::command]
 pub async fn concierge_plan(nl: String) -> Result<ConciergePlan, String> {
-    let value = crate::commands::plan::build_plan_from_provider(&nl, None).await?;
-    serde_json::from_value(value).map_err(|e| format!("Bad plan: {}", e))
+    log::info!("[concierge] concierge_plan: start");
+    let value = crate::commands::plan::build_plan_from_provider(&nl, None)
+        .await
+        .map_err(|e| {
+            log::error!("[concierge] concierge_plan build_plan failed: error={}", e);
+            e
+        })?;
+    serde_json::from_value(value).map_err(|e| {
+        log::error!("[concierge] concierge_plan parse plan failed: error={}", e);
+        format!("Bad plan: {}", e)
+    })
 }
 
 /// 把计划落库为真实项目/任务；支持部分采纳（selected）。
@@ -61,17 +70,38 @@ pub fn create_project_from_plan_impl(
     plan: ConciergePlan,
     selected: Option<PlanSelection>,
 ) -> Result<Project, String> {
-    let db = state.db.lock().map_err(|e| e.to_string())?;
+    log::info!(
+        "[concierge] create_project_from_plan: start title={}",
+        plan.title
+    );
+    let mut db = state.db.lock().map_err(|e| {
+        log::error!(
+            "[concierge] create_project_from_plan db lock failed: error={}",
+            e
+        );
+        e.to_string()
+    })?;
+    // 用事务包裹 projects + phases/mains/subs/activity_log 的写入，保证原子性
+    let tx = db.transaction().map_err(|e| {
+        log::error!(
+            "[concierge] create_project_from_plan transaction begin failed: error={}",
+            e
+        );
+        e.to_string()
+    })?;
     let pid = new_id();
     let owner = "AI".to_string();
     let due_date = "".to_string();
     let progress = 0.0f64;
 
-    db.execute(
+    tx.execute(
         "INSERT INTO projects (id,title,description,owner,due_date,progress) VALUES (?1,?2,?3,?4,?5,?6)",
         rusqlite::params![pid, plan.title, plan.description, owner, due_date, progress],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| {
+        log::error!("[concierge] create_project_from_plan insert project failed: pid={} error={}", pid, e);
+        e.to_string()
+    })?;
 
     // selected 为 None 才视为整项目落库（全选）；
     // 显式传入（即便为空）一律按"权威选择"处理 —— 空选择 = 采纳 0 项，不再回退到全选。
@@ -79,55 +109,86 @@ pub fn create_project_from_plan_impl(
 
     for (pi, ph) in plan.phases.iter().enumerate() {
         // 阶段入选：全选 或 显式勾选
-        let phase_selected =
-            full || selected.as_ref().map(|s| s.phases.contains(&pi)).unwrap_or(false);
+        let phase_selected = full
+            || selected
+                .as_ref()
+                .map(|s| s.phases.contains(&pi))
+                .unwrap_or(false);
         if !phase_selected {
             continue;
         }
         let p_id = new_id();
-        db.execute(
+        tx.execute(
             "INSERT INTO task_phases (id,project_id,title,sort_order) VALUES (?1,?2,?3,?4)",
             rusqlite::params![p_id, pid, ph.title, pi as i32],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            log::error!(
+                "[concierge] create_project_from_plan insert phase failed: pid={} pi={} error={}",
+                pid,
+                pi,
+                e
+            );
+            e.to_string()
+        })?;
 
         // 任务入选：必须所属阶段已入选；全选 或 tasks 为空(整阶段采纳) 或 显式勾选
         for (ti, t) in ph.tasks.iter().enumerate() {
             let task_selected = full
                 || selected
                     .as_ref()
-                    .map(|s| s.tasks.is_empty() || s.tasks.iter().any(|(spi, sti)| *spi == pi && *sti == ti))
+                    .map(|s| {
+                        s.tasks.is_empty()
+                            || s.tasks.iter().any(|(spi, sti)| *spi == pi && *sti == ti)
+                    })
                     .unwrap_or(false);
             if !task_selected {
                 continue;
             }
             let mid = new_id();
-            db.execute(
+            tx.execute(
                 "INSERT INTO task_mains (id,phase_id,title,status,sort_order) VALUES (?1,?2,?3,'pending',?4)",
                 rusqlite::params![mid, p_id, t.title, ti as i32],
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                log::error!("[concierge] create_project_from_plan insert task_main failed: pid={} pi={} ti={} error={}", pid, pi, ti, e);
+                e.to_string()
+            })?;
 
             for (si, s) in t.subs.iter().enumerate() {
                 let sid = new_id();
                 let assignee = s.assignee.clone().unwrap_or_default();
                 let due = s.due.clone().unwrap_or_default();
-                db.execute(
+                tx.execute(
                     "INSERT INTO task_subs (id,main_id,title,assignee,due_date,completed,sort_order) VALUES (?1,?2,?3,?4,?5,0,?6)",
                     rusqlite::params![sid, mid, s.title, assignee, due, si as i32],
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    log::error!("[concierge] create_project_from_plan insert task_sub failed: mid={} si={} error={}", mid, si, e);
+                    e.to_string()
+                })?;
                 // P0-3 审计：每个被代建的子任务记一笔 actor='agent'
-                db.execute(
+                tx.execute(
                     "INSERT INTO task_activity_log (id, task_id, field, old_value, new_value, actor, changed_at) \
                      VALUES (?1,?2,'create',NULL,'agent-created','agent',?3)",
                     rusqlite::params![new_id(), sid, now_str()],
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| {
+                    log::error!("[concierge] create_project_from_plan insert activity_log failed: sid={} error={}", sid, e);
+                    e.to_string()
+                })?;
             }
         }
     }
 
+    tx.commit().map_err(|e| {
+        log::error!(
+            "[concierge] create_project_from_plan commit failed: pid={} error={}",
+            pid,
+            e
+        );
+        e.to_string()
+    })?;
     drop(db);
     // 仅写业务数据表，挂哨兵脏标记
     state.mark_sentinel_dirty();
@@ -211,13 +272,21 @@ mod tests {
         assert_eq!(proj.owner, "AI");
 
         let db = state.db.lock().unwrap();
-        let projects: i32 = db.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0)).unwrap();
+        let projects: i32 = db
+            .query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(projects, 1);
-        let phases: i32 = db.query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0)).unwrap();
+        let phases: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(phases, 2, "全选应落库 2 个阶段");
-        let mains: i32 = db.query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0)).unwrap();
+        let mains: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(mains, 2, "全选应落库 2 个主任务");
-        let subs: i32 = db.query_row("SELECT COUNT(*) FROM task_subs", [], |r| r.get(0)).unwrap();
+        let subs: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_subs", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(subs, 2, "全选应落库 2 个子任务");
         let agent_logs: i32 = db
             .query_row(
@@ -229,7 +298,11 @@ mod tests {
         assert_eq!(agent_logs, 2, "每个被代建子任务应记一笔 actor='agent'");
         // P0-3：代建子任务 status 应为 pending
         let pending: i32 = db
-            .query_row("SELECT COUNT(*) FROM task_mains WHERE status='pending'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM task_mains WHERE status='pending'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(pending, 2);
         drop(db);
@@ -254,11 +327,17 @@ mod tests {
         assert_eq!(proj.title, "网站重构");
 
         let db = state.db.lock().unwrap();
-        let phases: i32 = db.query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0)).unwrap();
+        let phases: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(phases, 1, "部分采纳应只落库选中的 1 个阶段");
-        let mains: i32 = db.query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0)).unwrap();
+        let mains: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(mains, 1);
-        let subs: i32 = db.query_row("SELECT COUNT(*) FROM task_subs", [], |r| r.get(0)).unwrap();
+        let subs: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_subs", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(subs, 1);
         let agent_logs: i32 = db
             .query_row(
@@ -284,12 +363,18 @@ mod tests {
 
         let db = state.db.lock().unwrap();
         // 仅阶段 1 入选（阶段 0 未勾选）
-        let phases: i32 = db.query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0)).unwrap();
+        let phases: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(phases, 1, "仅采纳勾选的阶段 1，阶段 0 不落库");
         // 阶段 1 内仅 task (1,0) 入选，阶段 1 的另一个 task 不入选
-        let mains: i32 = db.query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0)).unwrap();
+        let mains: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(mains, 1, "应只落库选中的 1 个主任务");
-        let subs: i32 = db.query_row("SELECT COUNT(*) FROM task_subs", [], |r| r.get(0)).unwrap();
+        let subs: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_subs", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(subs, 1);
         let agent_logs: i32 = db
             .query_row(
@@ -314,9 +399,13 @@ mod tests {
         create_project_from_plan_impl(&state, p, Some(selected)).unwrap();
 
         let db = state.db.lock().unwrap();
-        let phases: i32 = db.query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0)).unwrap();
+        let phases: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_phases", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(phases, 0, "空选择不应落库任何阶段");
-        let mains: i32 = db.query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0)).unwrap();
+        let mains: i32 = db
+            .query_row("SELECT COUNT(*) FROM task_mains", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(mains, 0, "空选择不应落库任何主任务");
         let agent_logs: i32 = db
             .query_row(

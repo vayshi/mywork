@@ -201,6 +201,46 @@
   border-top: 1px solid var(--border);
 }
 
+/* ── AI 拆解按钮 ─────────────────────────────────────── */
+/* 复用 .btn .btn-secondary 基类，叠加紫色调强调 AI 能力 */
+.ai-decompose-btn {
+  margin-right: auto;
+  background: linear-gradient(135deg, color-mix(in oklch, var(--accent) 14%, var(--surface)),
+              color-mix(in oklch, var(--accent) 6%, var(--surface)));
+  color: var(--accent);
+  border-color: color-mix(in oklch, var(--accent) 30%, var(--border));
+  font-weight: 600;
+}
+
+.ai-decompose-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, color-mix(in oklch, var(--accent) 22%, var(--surface)),
+              color-mix(in oklch, var(--accent) 12%, var(--surface)));
+  border-color: color-mix(in oklch, var(--accent) 48%, var(--border));
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  transform: translateY(-1px);
+}
+
+.ai-decompose-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* loading 旋转图标：纯 CSS 实现，零依赖 */
+.ai-spinner {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 2px solid color-mix(in oklch, var(--accent) 35%, transparent);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: ai-spin 0.7s linear infinite;
+}
+
+@keyframes ai-spin {
+  to { transform: rotate(360deg); }
+}
+
 /* ── Project List Grid ───────────────────────────────── */
 .project-list {
   display: grid;
@@ -525,12 +565,6 @@
   flex-direction: column;
   gap: 12px;
 }
-.filter-bar-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
 .filter-search {
   position: relative;
   flex: 1 1 260px;
@@ -575,6 +609,24 @@
   transition: all var(--duration-fast) var(--ease-out);
 }
 .filter-clear-all:hover { background: var(--error-soft); }
+
+/* 顶部工具栏：搜索置顶，占满宽度 */
+.detail-top-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.detail-top-toolbar .filter-search.top {
+  flex: 1 1 320px;
+  min-width: 220px;
+}
+.top-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 
 .filter-group {
   display: flex;
@@ -1300,15 +1352,11 @@
 
 /* ── Detail Content Layout ──────────────────────────── */
 .detail-content {
-  display: grid;
-  grid-template-columns: 1fr 280px;
-  gap: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
   flex: 1;
   min-height: 0;
-}
-
-@media (max-width: 1200px) {
-  .detail-content { grid-template-columns: 1fr; }
 }
 
 .detail-main {
@@ -1317,20 +1365,6 @@
   gap: 18px;
   min-height: 0;
   overflow-y: auto;
-}
-
-.detail-sidebar {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-@media (max-width: 1200px) {
-  .detail-sidebar {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 16px;
-  }
 }
 
 /* ── Add Phase Section ──────────────────────────────── */
@@ -2025,65 +2059,6 @@
 .gantt-legend .g-status-done { background: var(--success); }
 .gantt-legend .g-status-blocked { background: var(--warning); }
 .gantt-legend .g-status-cancelled { background: var(--error); }
-
-/* ── P1-5 Completion Trend Chart ── */
-.trend-chart {
-  margin-bottom: 18px;
-  padding: 14px 16px;
-  background: color-mix(in oklch, var(--bg-elevated) 70%, transparent);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  backdrop-filter: blur(12px) saturate(140%);
-  transition: border-color 0.25s ease;
-}
-.trend-chart:hover {
-  border-color: color-mix(in oklch, var(--accent) 40%, var(--border));
-}
-.trend-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-.trend-title {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-}
-.trend-total {
-  font-size: 12px;
-  color: var(--muted);
-}
-.trend-total b {
-  color: var(--accent);
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-weight: 700;
-}
-.trend-svg {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-.trend-baseline {
-  stroke: var(--border);
-  stroke-width: 1;
-  vector-effect: non-scaling-stroke;
-}
-.trend-bar {
-  fill: color-mix(in oklch, var(--accent) 78%, transparent);
-  transition: fill 0.2s ease, opacity 0.2s ease;
-  cursor: default;
-}
-.trend-bar:hover {
-  fill: var(--accent);
-}
-.trend-bar.today {
-  fill: var(--success);
-}
-.trend-bar.today:hover {
-  fill: color-mix(in oklch, var(--success) 88%, white);
-}
 
 /* ── P1-6 Backlog View ── */
 .backlog-view {

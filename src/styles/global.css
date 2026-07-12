@@ -39,8 +39,13 @@
 
   /* ── Spacing ── */
   --radius:     8px;
+  --radius-sm:  6px;
+  --radius-md:  10px;
   --radius-lg:  12px;
   --radius-xl:  16px;
+
+  /* ── Surface Layers ── */
+  --surface-2:  oklch(98% 0.005 100);
 
   /* ── Motion ── */
   --ease-out:   cubic-bezier(0.16, 1, 0.3, 1);
@@ -64,6 +69,7 @@
 [data-theme="dark"] {
   --bg:       oklch(15% 0.012 260);
   --surface:  oklch(20% 0.015 260);
+  --surface-2: oklch(24% 0.016 260);
   --fg:       oklch(90% 0.01 260);
   --muted:    oklch(55% 0.015 260);
   --border:   oklch(30% 0.015 260);
@@ -205,3 +211,15 @@ svg { display: block; flex-shrink: 0; }
 .animate-fade-in   { animation: fade-in var(--duration-normal) var(--ease-out) both; }
 .animate-slide-up  { animation: slide-up-fade var(--duration-normal) var(--ease-out) both; }
 .animate-scale-in  { animation: scale-in var(--duration-fast) var(--ease-spring) both; }
+
+/* ── Respect user motion preferences (inclusive design) ──
+   前庭功能障碍 / 注意力敏感的用户在 OS 开启「减少动态效果」时，
+   关闭所有非必要动画与过渡，避免眩晕与干扰。信息不靠动效传递。 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,26 +1,13 @@
 import { useMemo } from 'react';
 import { getGanttData } from '@/services/tauri';
 import { useAsyncData } from '@/hooks/useAsyncData';
-import type { TaskPhase, TaskSub, TaskStatus, Priority } from '@/types';
+import type { TaskPhase, TaskSub } from '@/types';
+import { STATUS_LABELS, PRIORITY_ORDER, PRIORITY_LABELS } from './constants';
 
 interface BacklogViewProps {
   projectId: string;
 }
 
-const PRIORITY_ORDER: Priority[] = ['low', 'normal', 'high', 'urgent'];
-const STATUS_LABEL: Record<TaskStatus, string> = {
-  todo: '待办',
-  in_progress: '进行中',
-  done: '已完成',
-  blocked: '阻塞',
-  cancelled: '已取消',
-};
-const PRIORITY_LABEL: Record<Priority, string> = {
-  low: '低',
-  normal: '普通',
-  high: '高',
-  urgent: '紧急',
-};
 const PHASE_TYPE_LABEL: Record<string, string> = {
   phase: '阶段',
   milestone: '里程碑',
@@ -108,11 +95,11 @@ export default function BacklogView({ projectId }: BacklogViewProps) {
                 <li key={s.id} className="backlog-item">
                   <span
                     className={`bl-prio prio-${s.priority}`}
-                    title={`优先级：${PRIORITY_LABEL[s.priority]}`}
+                    title={`优先级：${PRIORITY_LABELS[s.priority]}`}
                   />
                   <span className="bl-title">{s.title}</span>
                   <span className={`bl-status status-${s.status}`}>
-                    {STATUS_LABEL[s.status]}
+                    {STATUS_LABELS[s.status]}
                   </span>
                   {s.assignee && <span className="bl-assignee">@{s.assignee}</span>}
                   {s.due_date && <span className="bl-due">📅 {s.due_date}</span>}

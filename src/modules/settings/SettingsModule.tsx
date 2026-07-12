@@ -1,12 +1,17 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
   getSetting, setSetting,
-  detectCliTool, gitStatus, gitCommitPush,
+  gitStatus, gitCommitPush,
+  getProviderConfig, setProviderConfig, testProviderConnection, listAiProviders,
+  openExternalUrl,
 } from '@/services/tauri';
-import type { CliToolInfo, GitStatus as GitStatusType } from '@/services/tauri';
+import type { GitStatus as GitStatusType, ProviderConfig, ProviderPreset } from '@/services/tauri';
 import { open } from '@tauri-apps/plugin-dialog';
 import './settings.css';
 
+/**
+ * 设置模块：数据主权路由 / AI Provider 配置 / 主题 / Git 备份。
+ */
 export default function SettingsModule() {
   const [workspaceRoot, setWorkspaceRoot] = useState('');
   const [skillsRoot, setSkillsRoot] = useState('');
@@ -14,8 +19,6 @@ export default function SettingsModule() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return (document.documentElement.getAttribute('data-theme') as 'light' | 'dark') || 'light';
   });
-  const [claudeInfo, setClaudeInfo] = useState<CliToolInfo | null>(null);
-  const [openCodeInfo, setOpenCodeInfo] = useState<CliToolInfo | null>(null);
   const [gitInfo, setGitInfo] = useState<GitStatusType | null>(null);
   const [commitMessage, setCommitMessage] = useState('');
   const [pushing, setPushing] = useState(false);
@@ -23,31 +26,58 @@ export default function SettingsModule() {
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
 
+  // AI Provider 配置状态
+  const [providerList, setProviderList] = useState<ProviderPreset[]>([]);
+  const [providerCfg, setProviderCfg] = useState<ProviderConfig>({
+    provider: '', api_key: '', model: '', base_url: '',
+  });
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState('');
+  const [providerSaving, setProviderSaving] = useState(false);
+  const [providerMsg, setProviderMsg] = useState('');
+
+  /** 当前选中的供应商预设（用于获取模型列表和申请 Key 链接）。 */
+  const currentPreset = useMemo(
+    () => providerList.find((p) => p.id === providerCfg.provider) || null,
+    [providerList, providerCfg.provider],
+  );
+
   useEffect(() => {
     loadSettings();
   }, []);
 
+  /**
+   * 加载设置项与 provider 配置。
+   */
   async function loadSettings() {
     try {
       setWorkspaceRoot(await getSetting('workspace_root').catch(() => ''));
       setSkillsRoot(await getSetting('skills_root').catch(() => ''));
       setReviewRoot(await getSetting('review_root').catch(() => ''));
     } catch { /* ignore */ }
-    detectTools();
+    try {
+      setProviderList(await listAiProviders());
+    } catch { /* ignore */ }
+    try {
+      const cfg = await getProviderConfig();
+      setProviderCfg(cfg);
+    } catch { /* ignore */ }
     checkGit();
   }
 
-  // ── CLI Detection ──
-  async function detectTools() {
-    try {
-      setClaudeInfo(await detectCliTool('claude'));
-    } catch { setClaudeInfo({ name: 'claude', found: false, path: '', version: null }); }
-    try {
-      setOpenCodeInfo(await detectCliTool('opencode'));
-    } catch { setOpenCodeInfo({ name: 'opencode', found: false, path: '', version: null }); }
+  /**
+   * 选择供应商时自动带出 base_url，清空 model（让用户从推荐列表选）。
+   */
+  function handleProviderChange(providerId: string) {
+    const preset = providerList.find((p) => p.id === providerId);
+    setProviderCfg({
+      ...providerCfg,
+      provider: providerId,
+      base_url: preset?.base_url || '',
+      model: '',
+    });
   }
 
-  // ── Git Status ──
   async function checkGit() {
     try {
       const info = await gitStatus('.');
@@ -70,7 +100,6 @@ export default function SettingsModule() {
     setPushing(false);
   }
 
-  // ── Theme ──
   function handleThemeChange(newTheme: 'light' | 'dark') {
     setTheme(newTheme);
     document.documentElement.setAttribute('data-theme', newTheme);
@@ -85,7 +114,6 @@ export default function SettingsModule() {
     }
   }, []);
 
-  // ── Save ──
   async function handleSave() {
     setSaving(true);
     setSaveMsg('');
@@ -101,10 +129,41 @@ export default function SettingsModule() {
     setTimeout(() => setSaveMsg(''), 3000);
   }
 
+  /**
+   * 保存 AI provider 配置到 settings 表。
+   */
+  async function handleProviderSave() {
+    setProviderSaving(true);
+    setProviderMsg('');
+    try {
+      await setProviderConfig(providerCfg);
+      setProviderMsg('✅ Provider 配置已保存');
+    } catch (e) {
+      setProviderMsg(`❌ 保存失败: ${e}`);
+    }
+    setProviderSaving(false);
+    setTimeout(() => setProviderMsg(''), 3000);
+  }
+
+  /**
+   * 测试当前 provider 配置的连通性。
+   */
+  async function handleTestConnection() {
+    setTesting(true);
+    setTestResult('');
+    try {
+      const result = await testProviderConnection(providerCfg);
+      setTestResult(`✅ 连接成功: ${result}`);
+    } catch (e) {
+      setTestResult(`❌ 连接失败: ${e}`);
+    }
+    setTesting(false);
+  }
+
   return (
     <section className="module-view active">
       <div className="settings-container">
-        <h2 className="settings-page-title">系统与 CLI 设置</h2>
+        <h2 className="settings-page-title">系统与 AI 设置</h2>
 
         {/* ── Data Vault ── */}
         <div className="settings-group">
@@ -141,6 +200,96 @@ export default function SettingsModule() {
           </div>
         </div>
 
+        {/* ── AI Provider ── */}
+        <div className="settings-group">
+          <div className="settings-group-title">🤖 AI Provider 配置</div>
+          <p className="settings-hint">
+            选择供应商后自动带出访问地址和推荐模型。也可手动填写自定义 base_url 和模型名。
+            {currentPreset && currentPreset.api_key_url && (
+              <a
+                className="api-key-link"
+                onClick={() => openExternalUrl(currentPreset.api_key_url)}
+              >
+                → 前往 {currentPreset.name} 申请 API Key
+              </a>
+            )}
+          </p>
+
+          <div className="form-row">
+            <label>Provider 类型</label>
+            <select
+              className="provider-select"
+              value={providerCfg.provider}
+              onChange={(e) => handleProviderChange(e.target.value)}
+            >
+              <option value="">— 请选择 —</option>
+              {providerList.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="form-row">
+            <label>API Key</label>
+            <input
+              type="password"
+              value={providerCfg.api_key}
+              onChange={(e) => setProviderCfg({ ...providerCfg, api_key: e.target.value })}
+              placeholder="sk-..."
+            />
+          </div>
+
+          <div className="form-row">
+            <label>模型{currentPreset && currentPreset.models.length > 0 ? '（推荐列表）' : '名'}</label>
+            {currentPreset && currentPreset.models.length > 0 ? (
+              <select
+                className="provider-select"
+                value={providerCfg.model}
+                onChange={(e) => setProviderCfg({ ...providerCfg, model: e.target.value })}
+              >
+                <option value="">— 默认（由供应商决定）—</option>
+                {currentPreset.models.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+                {/* 允许当前值不在预设列表中（手动输入的情况） */}
+                {providerCfg.model && !currentPreset.models.includes(providerCfg.model) && (
+                  <option value={providerCfg.model}>{providerCfg.model}（自定义）</option>
+                )}
+              </select>
+            ) : (
+              <input
+                type="text"
+                value={providerCfg.model}
+                onChange={(e) => setProviderCfg({ ...providerCfg, model: e.target.value })}
+                placeholder="留空用默认值，或输入自定义模型名"
+              />
+            )}
+          </div>
+
+          <div className="form-row">
+            <label>Base URL{currentPreset ? '（已自动填充，可修改）' : '（留空用官方端点）'}</label>
+            <input
+              type="text"
+              value={providerCfg.base_url}
+              onChange={(e) => setProviderCfg({ ...providerCfg, base_url: e.target.value })}
+              placeholder="https://api.anthropic.com"
+            />
+          </div>
+
+          <div className="cli-row">
+            <button className="btn btn-primary btn-sm" onClick={handleProviderSave} disabled={providerSaving}>
+              {providerSaving ? '保存中...' : '💾 保存 Provider'}
+            </button>
+            <button className="btn btn-secondary btn-sm" onClick={handleTestConnection} disabled={testing}>
+              {testing ? '测试中...' : '🔌 测试连接'}
+            </button>
+            {providerMsg && <span className="save-msg">{providerMsg}</span>}
+          </div>
+          {testResult && (
+            <pre className="git-result">{testResult}</pre>
+          )}
+        </div>
+
         {/* ── Theme ── */}
         <div className="settings-group">
           <div className="settings-group-title">🎨 外观主题</div>
@@ -159,33 +308,6 @@ export default function SettingsModule() {
               >
                 🌙 深色
               </button>
-            </div>
-          </div>
-        </div>
-
-        {/* ── CLI Bindings ── */}
-        <div className="settings-group">
-          <div className="settings-group-title">🤖 AI Agent 环境绑定</div>
-          <p className="settings-hint">系统会自动检测 CLI 工具链。绑定后，侧边栏对话框可直接唤起并执行本地脚本。</p>
-
-          <div className="form-row">
-            <label>Claude Code (Anthropic CLI)</label>
-            <div className="cli-row">
-              <span className={`status-badge ${claudeInfo?.found ? 'success' : 'warning'}`}>
-                {claudeInfo?.found ? `✅ 已绑定 ${claudeInfo.version ? `(${claudeInfo.version})` : ''}` : '⚠️ 未发现'}
-              </span>
-              <button className="btn btn-secondary btn-sm" onClick={detectTools}>重新检测</button>
-            </div>
-            {claudeInfo?.found && <span className="cli-path">{claudeInfo.path}</span>}
-          </div>
-
-          <div className="form-row">
-            <label>Open Code (开源本地大模型 CLI)</label>
-            <div className="cli-row">
-              <span className={`status-badge ${openCodeInfo?.found ? 'success' : 'warning'}`}>
-                {openCodeInfo?.found ? `✅ 已绑定 ${openCodeInfo.version ? `(${openCodeInfo.version})` : ''}` : '⚠️ 未发现环境变量'}
-              </span>
-              <button className="btn btn-secondary btn-sm" onClick={detectTools}>重新检测</button>
             </div>
           </div>
         </div>

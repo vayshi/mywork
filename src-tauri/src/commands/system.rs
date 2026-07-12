@@ -2,7 +2,7 @@
 
 use crate::db::AppState;
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 // ═══════ SYSTEM / CLI / GIT ═══════
 
@@ -90,33 +90,66 @@ pub fn git_status(repo_path: String) -> Result<GitStatus, String> {
 /// success or a descriptive error on failure.
 #[tauri::command]
 pub fn git_commit_push(repo_path: String, message: String) -> Result<String, String> {
+    log::info!("[system] git_commit_push: start repo_path={}", repo_path);
     let dir = std::path::Path::new(&repo_path);
     std::process::Command::new("git")
         .args(["add", "."])
         .current_dir(dir)
         .output()
-        .map_err(|e| format!("git add failed: {}", e))?;
+        .map_err(|e| {
+            log::error!(
+                "[system] git_commit_push git add failed: repo_path={} error={}",
+                repo_path,
+                e
+            );
+            format!("git add failed: {}", e)
+        })?;
     let commit = std::process::Command::new("git")
         .args(["commit", "-m", &message])
         .current_dir(dir)
         .output()
-        .map_err(|e| format!("git commit failed: {}", e))?;
+        .map_err(|e| {
+            log::error!(
+                "[system] git_commit_push git commit failed: repo_path={} error={}",
+                repo_path,
+                e
+            );
+            format!("git commit failed: {}", e)
+        })?;
     if !commit.status.success() {
         let stderr = String::from_utf8_lossy(&commit.stderr);
         if stderr.contains("nothing to commit") {
             return Ok("nothing to commit".into());
         }
+        log::error!(
+            "[system] git_commit_push git commit non-success: repo_path={} stderr={}",
+            repo_path,
+            stderr
+        );
         return Err(format!("git commit: {}", stderr));
     }
     let push = std::process::Command::new("git")
         .args(["push"])
         .current_dir(dir)
         .output()
-        .map_err(|e| format!("git push failed: {}", e))?;
+        .map_err(|e| {
+            log::error!(
+                "[system] git_commit_push git push failed: repo_path={} error={}",
+                repo_path,
+                e
+            );
+            format!("git push failed: {}", e)
+        })?;
     if push.status.success() {
         Ok(String::from_utf8_lossy(&push.stdout).to_string())
     } else {
-        Err(String::from_utf8_lossy(&push.stderr).to_string())
+        let stderr = String::from_utf8_lossy(&push.stderr).to_string();
+        log::error!(
+            "[system] git_commit_push git push non-success: repo_path={} stderr={}",
+            repo_path,
+            stderr
+        );
+        Err(stderr)
     }
 }
 
@@ -124,23 +157,48 @@ pub fn git_commit_push(repo_path: String, message: String) -> Result<String, Str
 
 #[tauri::command]
 pub fn get_setting(state: State<AppState>, key: String) -> Result<String, String> {
-    let db = state.db.lock().map_err(|e| e.to_string())?;
+    let db = state.db.lock().map_err(|e| {
+        log::error!(
+            "[system] get_setting db lock failed: key={} error={}",
+            key,
+            e
+        );
+        e.to_string()
+    })?;
     db.query_row(
         "SELECT value FROM settings WHERE key=?1",
         rusqlite::params![key],
         |row| row.get(0),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| {
+        log::error!("[system] get_setting query failed: key={} error={}", key, e);
+        e.to_string()
+    })
 }
 
 #[tauri::command]
 pub fn set_setting(state: State<AppState>, key: String, value: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|e| e.to_string())?;
+    log::info!("[system] set_setting: key={}", key);
+    let db = state.db.lock().map_err(|e| {
+        log::error!(
+            "[system] set_setting db lock failed: key={} error={}",
+            key,
+            e
+        );
+        e.to_string()
+    })?;
     db.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=?2",
         rusqlite::params![key, value],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| {
+        log::error!(
+            "[system] set_setting execute failed: key={} error={}",
+            key,
+            e
+        );
+        e.to_string()
+    })?;
     Ok(())
 }
 
@@ -175,6 +233,8 @@ pub fn get_context(state: State<AppState>) -> Result<AppContext, String> {
         ) {
             active_project = Some(v);
         }
+    } else {
+        log::warn!("[system] get_context db lock failed");
     }
     let git_branch = std::process::Command::new("git")
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -189,4 +249,123 @@ pub fn get_context(state: State<AppState>) -> Result<AppContext, String> {
         git_branch,
         platform: std::env::consts::OS.to_string(),
     })
+}
+
+// ═══════ AI PROVIDER CONFIG ═══════
+
+use crate::adapter::{first_available_provider, list_provider_presets, ProviderPreset};
+use serde::Deserialize;
+
+/// settings 表中存储 provider 配置的 key。
+const PROVIDER_CONFIG_KEY: &str = "ai_provider_config";
+
+/// Provider 配置（用户在设置页填写并保存到 settings 表）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    /// 供应商 ID（对应 ProviderPreset.id，如 "anthropic"、"openai"）
+    pub provider: String,
+    /// API Key
+    #[serde(default)]
+    pub api_key: String,
+    /// 模型名（留空用供应商默认）
+    #[serde(default)]
+    pub model: String,
+    /// Base URL（留空用供应商官方端点）
+    #[serde(default)]
+    pub base_url: String,
+}
+
+/// 列出所有预置供应商（供设置页下拉框使用）。
+#[tauri::command]
+pub fn list_ai_providers() -> Vec<ProviderPreset> {
+    list_provider_presets()
+}
+
+/// 读取当前保存的 provider 配置。
+#[tauri::command]
+pub fn get_provider_config(state: State<AppState>) -> Result<ProviderConfig, String> {
+    let db = state.db.lock().map_err(|e| {
+        log::error!("[system] get_provider_config db lock failed: error={}", e);
+        e.to_string()
+    })?;
+    let json: String = db
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            rusqlite::params![PROVIDER_CONFIG_KEY],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|e| {
+            log::warn!("[system] get_provider_config query failed: error={}", e);
+            String::new()
+        });
+    if json.is_empty() {
+        return Ok(ProviderConfig {
+            provider: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            base_url: String::new(),
+        });
+    }
+    serde_json::from_str(&json).map_err(|e| {
+        log::error!("[system] get_provider_config parse failed: error={}", e);
+        e.to_string()
+    })
+}
+
+/// 保存 provider 配置到 settings 表。
+#[tauri::command]
+pub fn set_provider_config(state: State<AppState>, config: ProviderConfig) -> Result<(), String> {
+    log::info!("[system] set_provider_config: provider={}", config.provider);
+    let json = serde_json::to_string(&config).map_err(|e| {
+        log::error!("[system] set_provider_config serialize failed: error={}", e);
+        format!("序列化失败: {}", e)
+    })?;
+    let db = state.db.lock().map_err(|e| {
+        log::error!("[system] set_provider_config db lock failed: error={}", e);
+        e.to_string()
+    })?;
+    db.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=?2",
+        rusqlite::params![PROVIDER_CONFIG_KEY, json],
+    )
+    .map_err(|e| {
+        log::error!("[system] set_provider_config execute failed: error={}", e);
+        e.to_string()
+    })?;
+    Ok(())
+}
+
+/// 测试 provider 连通性。
+/// 当前为 CLI 模式：检测本地 AI CLI 是否可用。
+/// 后续迁移到 HTTP API 后，会用保存的 ProviderConfig 发起真实 HTTP 请求。
+#[tauri::command]
+pub fn test_provider_connection(_config: ProviderConfig) -> Result<String, String> {
+    if let Some(p) = first_available_provider() {
+        Ok(format!(
+            "✅ 本地 CLI 可用：{}（{}）",
+            p.display_name(),
+            p.name()
+        ))
+    } else {
+        log::error!("[system] test_provider_connection no ai provider found");
+        Err("未检测到可用的本地 AI CLI（claude/codex/opencode/gemini）。请安装其一并确保在 PATH 中。".into())
+    }
+}
+
+// ═══════ LOG FILE ACCESS ═══════
+
+/// 返回当前应用日志文件的绝对路径。
+///
+/// 供前端"导出日志给 AI 排障"使用：前端读取该路径下的文件内容，
+/// 打包发送给 AI 即可让 AI 快速理解报错上下文。
+/// 失败时回退到 `<temp_dir>/personal-os-logs/app.log`（早期日志目录）。
+#[tauri::command]
+pub fn get_log_file_path(app: AppHandle) -> Result<String, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("解析 app_data_dir 失败: {}", e))?;
+    let log_path = dir.join("logs").join("app.log");
+    log::info!("[system] get_log_file_path -> {}", log_path.display());
+    Ok(log_path.to_string_lossy().to_string())
 }

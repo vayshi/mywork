@@ -1,5 +1,6 @@
 import { useState, useRef } from 'react';
 import type { Skill, SkillCategory } from '@/types';
+import { useConfirm } from '@/hooks/useConfirm';
 
 interface SkillLaneProps {
   category: SkillCategory;
@@ -37,6 +38,7 @@ export default function SkillLane({
   const [nameValue, setNameValue] = useState(category.name);
   const isUncategorized = category.id === '_uncategorized';
   const headerRef = useRef<HTMLDivElement>(null);
+  const { confirm, dialog } = useConfirm();
 
   /** 处理卡片拖放至泳道体 */
   function handleBodyDrop(e: React.DragEvent) {
@@ -167,10 +169,14 @@ export default function SkillLane({
             </div>
             <button
               className="lane-menu-danger"
-              onClick={() => {
-                if (confirm(`删除分类「${category.name}」？旗下 skill 将归入「未分类」`)) {
-                  onDeleteCategory(category.id);
-                }
+              onClick={async () => {
+                const ok = await confirm({
+                  title: '删除分类',
+                  message: `删除分类「${category.name}」？旗下 skill 将归入「未分类」`,
+                  danger: true,
+                  confirmLabel: '删除',
+                });
+                if (ok) onDeleteCategory(category.id);
                 setMenuOpen(false);
               }}
             >
@@ -198,6 +204,7 @@ export default function SkillLane({
           ))
         )}
       </div>
+      {dialog}
     </div>
   );
 }

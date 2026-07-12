@@ -3,6 +3,7 @@ import type { DashboardCard, ProjectsCardContent, Project } from '@/types';
 import { getProjects } from '@/services/tauri';
 import { useAsyncData } from '@/hooks/useAsyncData';
 import { useAppStore } from '@/stores/appStore';
+import { dueUrgencyClass } from '@/utils/date';
 
 interface ProjectsCardProps {
   card: DashboardCard;
@@ -23,19 +24,6 @@ function parseContent(raw: string): ProjectsCardContent {
 function formatDueLabel(due: string): string {
   if (!due) return '';
   return due.slice(0, 10);
-}
-
-/** Class modifier for a due date relative to today. */
-function dueClass(due: string): string {
-  if (!due) return '';
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const target = new Date(due.slice(0, 10));
-  if (Number.isNaN(target.getTime())) return '';
-  const diff = (target.getTime() - today.getTime()) / 86_400_000;
-  if (diff < 0) return 'expired';
-  if (diff <= 3) return 'urgent';
-  return '';
 }
 
 /**
@@ -94,7 +82,7 @@ export default function ProjectsCard({ card }: ProjectsCardProps) {
             <div className="projects-item-meta">
               <span>{Math.round(p.progress)}%</span>
               {p.due_date && (
-                <span className={`projects-item-due ${dueClass(p.due_date)}`}>
+                <span className={`projects-item-due ${dueUrgencyClass(p.due_date)}`}>
                   {formatDueLabel(p.due_date)}
                 </span>
               )}

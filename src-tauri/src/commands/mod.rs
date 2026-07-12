@@ -13,12 +13,18 @@ pub mod chat;
 pub mod concierge;
 pub mod dashboard;
 pub mod knowledge;
+pub mod memory;
 pub mod plan;
 pub mod projects;
 pub mod reviews;
 pub mod search;
 pub mod skills;
 pub mod system;
+pub mod wiki;
+
+// 从 memory 子模块 re-export 记忆库三类结构体，保持与 mod.rs 中其他类型一致的访问路径
+#[allow(unused_imports)]
+pub use memory::{Decision, Learning, StrategyDoc};
 
 // ═══════════════════════════════════════════════════════════
 // Shared types (used across command groups)
@@ -115,6 +121,22 @@ pub struct Bookmark {
     pub title: String,
     pub url: String,
     pub sort_order: i32,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tags: String, // JSON 数组字符串，与 task_subs.tags 同模式
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub ai_summary: String,
+    #[serde(default)]
+    pub favorite: i32,
+    #[serde(default)]
+    pub archived: i32,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -165,13 +187,6 @@ pub struct Countdown {
     pub target_date: String,
     pub source_project_id: String,
     pub sort_order: i32,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct HeatmapRecord {
-    pub date: String,
-    pub value: f64,
-    pub label: String,
 }
 
 // ═══════════════════════════════════════════════════════════

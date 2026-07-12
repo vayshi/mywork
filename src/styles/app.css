@@ -244,6 +244,110 @@
   transform: scale(1.1);
 }
 
+/* ── Chat Collect (收藏为 learning) ─────────────────── */
+.chat-collect-btn {
+  margin-top: 6px;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+
+.chat-collect-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in oklch, var(--accent) 30%, transparent);
+}
+
+.chat-collect-form {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-xs);
+}
+
+.chat-collect-input,
+.chat-collect-textarea {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 6px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--fg);
+  background: var(--surface);
+  width: 100%;
+  transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+
+.chat-collect-textarea {
+  resize: vertical;
+  min-height: 48px;
+  max-height: 120px;
+  line-height: 1.4;
+}
+
+.chat-collect-input:focus,
+.chat-collect-textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.chat-collect-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.chat-collect-confirm,
+.chat-collect-cancel {
+  padding: 3px 10px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+
+.chat-collect-confirm {
+  background: var(--accent);
+  color: var(--surface);
+  border-color: var(--accent);
+}
+
+.chat-collect-confirm:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.chat-collect-confirm:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.chat-collect-cancel {
+  background: transparent;
+  color: var(--muted);
+}
+
+.chat-collect-cancel:hover:not(:disabled) {
+  background: var(--fg-soft);
+}
+
+.chat-collect-cancel:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* ── Main ─────────────────────────────────────────────── */
 .main {
   flex: 1;
@@ -314,6 +418,14 @@
   overflow-y: auto;
   padding: 20px;
   position: relative;
+}
+
+/* Keep-Alive 模块面板：每个面板填满 content，非活动面板用 display:none 隐藏 */
+.module-panel {
+  height: 100%;
+}
+.module-panel.hidden {
+  display: none;
 }
 
 /* ── Placeholder for unimplemented modules ────────────── */
@@ -588,6 +700,118 @@
   background: var(--info-soft);
   color: color-mix(in oklch, var(--info) 60%, black);
   border-color: color-mix(in oklch, var(--info) 25%, transparent);
+}
+
+/* ── Confirm Dialog (shared, human-centered) ───────────── */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: oklch(0% 0 0 / 0.4);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: var(--z-modal);
+  padding: 20px;
+  animation: fade-in var(--duration-fast) var(--ease-out);
+}
+
+.modal {
+  width: 420px;
+  max-width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-xl), 0 0 0 1px oklch(0% 0 0 / 0.05);
+  padding: 22px 22px 18px;
+  animation: scale-in var(--duration-normal) var(--ease-spring);
+}
+
+.modal.danger {
+  border-color: color-mix(in oklch, var(--error) 35%, var(--border));
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.modal-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.modal-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+}
+
+.modal-message {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--muted);
+  margin-bottom: 20px;
+}
+
+.modal-message strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.modal-btn {
+  padding: 8px 18px;
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid transparent;
+  transition: all var(--duration-fast) var(--ease-out);
+  cursor: pointer;
+}
+
+.modal-btn:active { transform: scale(0.97); }
+
+.modal-btn.cancel {
+  background: var(--surface);
+  color: var(--fg);
+  border-color: var(--border);
+}
+
+.modal-btn.cancel:hover {
+  border-color: color-mix(in oklch, var(--border) 50%, var(--fg));
+}
+
+.modal-btn.confirm {
+  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+  color: var(--surface);
+  box-shadow: 0 1px 3px color-mix(in oklch, var(--accent) 20%, transparent);
+}
+
+.modal-btn.confirm:hover {
+  box-shadow: 0 2px 8px color-mix(in oklch, var(--accent) 30%, transparent);
+}
+
+.modal-btn.confirm.danger {
+  background: linear-gradient(135deg, var(--error), color-mix(in oklch, var(--error) 75%, black));
+  box-shadow: 0 1px 3px color-mix(in oklch, var(--error) 20%, transparent);
+}
+
+.modal-btn.confirm.danger:hover {
+  box-shadow: 0 2px 8px color-mix(in oklch, var(--error) 30%, transparent);
+}
+
+.modal-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* ── Responsive ─────────────────────────────────────────── */

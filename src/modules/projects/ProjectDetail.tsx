@@ -5,31 +5,24 @@ import {
   getTaskMains, createTaskMain, updateTaskMain, deleteTaskMain,
   getTaskSubs, createTaskSub, updateTaskSub, deleteTaskSub,
   bulkToggleTaskSubs, moveTaskSub,
-  getTaskRelations, createTaskRelation, deleteTaskRelation, getFocusSeconds, getTaskActivity, getCompletionTrend,
+  getTaskRelations, createTaskRelation, deleteTaskRelation, getFocusSeconds, getTaskActivity,
 } from '@/services/tauri';
 import { ProgressBar } from '@/components/common';
 import { IconBack } from '@/components/icons';
 import { useNotify } from '@/hooks/useNotify';
 import { parseTags, serializeTags, tagHue } from '@/utils/tags';
-import type { TaskPhase, TaskMain, TaskSub, Priority, TaskStatus, TaskRelation, TaskActivity, CompletionTrendPoint } from '@/types';
+import type { TaskPhase, TaskMain, TaskSub, Priority, TaskStatus, TaskRelation, TaskActivity } from '@/types';
+import { STATUS_LABELS, PRIORITY_LABELS, PRIORITY_ORDER, STATUS_LIST } from './constants';
+import { logger } from '../../utils/logger';
 
 // ── Status machine metadata (v1.2) ──
-const STATUS_META: Record<TaskStatus, { label: string; icon: string }> = {
-  todo: { label: '待办', icon: '○' },
-  in_progress: { label: '进行中', icon: '◐' },
-  done: { label: '已完成', icon: '●' },
-  blocked: { label: '阻塞', icon: '⛔' },
-  cancelled: { label: '已取消', icon: '✕' },
+const STATUS_META: Record<TaskStatus, { icon: string }> = {
+  todo: { icon: '○' },
+  in_progress: { icon: '◐' },
+  done: { icon: '●' },
+  blocked: { icon: '⛔' },
+  cancelled: { icon: '✕' },
 };
-const STATUS_ORDER: TaskStatus[] = ['todo', 'in_progress', 'done', 'blocked', 'cancelled'];
-
-const PRIORITY_META: Record<Priority, { label: string }> = {
-  low: { label: '低' },
-  normal: { label: '普通' },
-  high: { label: '高' },
-  urgent: { label: '紧急' },
-};
-const PRIORITY_ORDER: Priority[] = ['low', 'normal', 'high', 'urgent'];
 
 const PHASE_TYPE_META: Record<TaskPhase['phase_type'], { label: string; icon: string }> = {
   phase: { label: '阶段', icon: '▤' },
@@ -58,8 +51,8 @@ const ACTIVITY_FIELD_LABEL: Record<string, string> = {
 };
 /** 美化活动值：状态/优先级用标签，标签做 JSON 解析，空值兜底。 */
 function fmtActivityValue(field: string, value: string): string {
-  if (field === 'status') return STATUS_META[value as TaskStatus]?.label || value || '(空)';
-  if (field === 'priority') return PRIORITY_META[value as Priority]?.label || value || '(空)';
+  if (field === 'status') return STATUS_LABELS[value as TaskStatus] || value || '(空)';
+  if (field === 'priority') return PRIORITY_LABELS[value as Priority] || value || '(空)';
   if (field === 'tags') {
     const ts = parseTags(value);
     return ts.length ? ts.join(', ') : '(空)';
@@ -67,53 +60,7 @@ function fmtActivityValue(field: string, value: string): string {
   return value || '(空)';
 }
 
-/** 纯 SVG 柱状趋势图（P1-5）：近 30 天每日完成数，缺失日期补 0。零图表库，守红线。 */
-function CompletionTrendChart({ data }: { data: CompletionTrendPoint[] }) {
-  const map = new Map(data.map((d) => [d.date, d.count]));
-  const days: { date: string; count: number; isToday: boolean }[] = [];
-  const today = new Date();
-  for (let i = 29; i >= 0; i--) {
-    const d = new Date(today);
-    d.setDate(today.getDate() - i);
-    const key = d.toISOString().slice(0, 10);
-    days.push({ date: key, count: map.get(key) || 0, isToday: i === 0 });
-  }
-  const total = days.reduce((s, d) => s + d.count, 0);
-  const max = Math.max(1, ...days.map((d) => d.count));
-  const W = 300, H = 76, pad = 6, baseY = H - 14, topY = 6;
-  const barW = (W - pad * 2) / days.length;
-  return (
-    <div className="trend-chart">
-      <div className="trend-head">
-        <span className="trend-title">📈 完成趋势</span>
-        <span className="trend-total">近 30 天完成 <b>{total}</b> 项</span>
-      </div>
-      <svg className="trend-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="每日完成任务数趋势">
-        <line x1={pad} y1={baseY} x2={W - pad} y2={baseY} className="trend-baseline" />
-        {days.map((d, i) => {
-          const h = (d.count / max) * (baseY - topY);
-          const x = pad + i * barW + barW * 0.2;
-          const w = barW * 0.6;
-          const y = baseY - h;
-          return (
-            <rect
-              key={d.date}
-              x={x}
-              y={y}
-              width={w}
-              height={Math.max(h, d.count > 0 ? 2 : 0)}
-              rx={1.5}
-              className={d.isToday ? 'trend-bar today' : 'trend-bar'}
-            >
-              <title>{`${d.date}: 完成 ${d.count} 项`}</title>
-            </rect>
-          );
-        })}
-      </svg>
-    </div>
-  );
-}
-
+/** 项目详情组件。阶段树 + 子任务树，顶部搜索直接过滤子任务。 */
 interface ProjectDetailProps {
   projectId: string;
   onBack: () => void;
@@ -140,7 +87,6 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
   const [focusMap, setFocusMap] = useState<Record<string, number>>({});
   const [activityCache, setActivityCache] = useState<Record<string, TaskActivity[]>>({});
   const [activityOpenId, setActivityOpenId] = useState<string | null>(null);
-  const [trend, setTrend] = useState<CompletionTrendPoint[]>([]);
   const { notify } = useNotify();
 
   const loadData = useCallback(async () => {
@@ -186,29 +132,25 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
           for (const r of rows) map[r.sub_id] = r.seconds;
           setFocusMap(map);
         })
-        .catch(() => {
-          /* focus stats are best-effort */
-        });
-
-      // Auto-expand first phase on load
-      if (enriched.length > 0 && expandedPhases.size === 0) {
-        setExpandedPhases(new Set([enriched[0].id]));
-      }
-
-      // Completion trend (P1-5): daily completed-task count over the last 30 days
-      getCompletionTrend(projectId, 30)
-        .then(setTrend)
-        .catch(() => {
-          /* trend chart is best-effort */
+        .catch((e) => {
+          logger.warn('[projects] getFocusSeconds skipped:', e);
         });
     } catch (e) {
+      logger.error('[projects] loadData failed:', e);
       notify(`加载项目数据失败: ${e}`);
     }
-  }, [projectId, expandedPhases.size]);
+  }, [projectId]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // 首次加载后自动展开第一个阶段（独立 effect，避免 loadData 依赖 expandedPhases）
+  useEffect(() => {
+    if (phases.length > 0 && expandedPhases.size === 0) {
+      setExpandedPhases(new Set([phases[0].id]));
+    }
+  }, [phases, expandedPhases.size]);
 
   // ── Phase CRUD ──
   async function handleAddPhase() {
@@ -217,14 +159,14 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
       await createPhase(projectId, newPhaseTitle.trim());
       setNewPhaseTitle('');
       await loadData();
-    } catch (e) { notify(`添加阶段失败: ${e}`); }
+    } catch (e) { logger.error('[projects] addPhase failed:', e); notify(`添加阶段失败: ${e}`); }
   }
 
   async function handleDeletePhase(id: string) {
     try {
       await deletePhase(id);
       await loadData();
-    } catch (e) { notify(`删除阶段失败: ${e}`); }
+    } catch (e) { logger.error('[projects] deletePhase failed:', e); notify(`删除阶段失败: ${e}`); }
   }
 
   // ── Main Task CRUD ──
@@ -235,14 +177,14 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
       await createTaskMain(phaseId, title);
       setNewMainTitles((prev) => ({ ...prev, [phaseId]: '' }));
       await loadData();
-    } catch (e) { notify(`添加任务失败: ${e}`); }
+    } catch (e) { logger.error('[projects] addMain failed:', e); notify(`添加任务失败: ${e}`); }
   }
 
   async function handleDeleteMain(id: string) {
     try {
       await deleteTaskMain(id);
       await loadData();
-    } catch (e) { notify(`删除任务失败: ${e}`); }
+    } catch (e) { logger.error('[projects] deleteMain failed:', e); notify(`删除任务失败: ${e}`); }
   }
 
   // ── Sub Task CRUD ──
@@ -256,28 +198,28 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
       await createTaskSub(mainId, form.title.trim(), form.assignee, form.start, form.due, form.priority || 'normal', 'todo', tagsStr);
       setNewSubForms((prev) => ({ ...prev, [mainId]: { title: '', assignee: '', start: '', due: '', priority: 'normal', tags: '' } }));
       await loadData();
-    } catch (e) { notify(`添加子任务失败: ${e}`); }
+    } catch (e) { logger.error('[projects] addSub failed:', e); notify(`添加子任务失败: ${e}`); }
   }
 
   async function handleDeleteSub(id: string) {
     try {
       await deleteTaskSub(id);
       await loadData();
-    } catch (e) { notify(`删除子任务失败: ${e}`); }
+    } catch (e) { logger.error('[projects] deleteSub failed:', e); notify(`删除子任务失败: ${e}`); }
   }
 
   async function handleBulkToggle(mainId: string, completed: boolean) {
     try {
       await bulkToggleTaskSubs(mainId, completed);
       await loadData();
-    } catch (e) { notify(`批量操作失败: ${e}`); }
+    } catch (e) { logger.error('[projects] bulkToggle failed:', e); notify(`批量操作失败: ${e}`); }
   }
 
   async function handleMoveSub(id: string, direction: 'up' | 'down') {
     try {
       await moveTaskSub(id, direction);
       await loadData();
-    } catch (e) { notify(`移动任务失败: ${e}`); }
+    } catch (e) { logger.error('[projects] moveSub failed:', e); notify(`移动任务失败: ${e}`); }
   }
 
   // ── Sub task tags (P1-1) ──
@@ -285,7 +227,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
     try {
       await updateTaskSub(sub.id, sub.title, sub.assignee, sub.start_date, sub.due_date, sub.priority, sub.status, serializeTags(tags));
       await loadData();
-    } catch (e) { notify(`更新标签失败: ${e}`); }
+    } catch (e) { logger.error('[projects] updateSubTags failed:', e); notify(`更新标签失败: ${e}`); }
   }
   async function handleAddSubTag(sub: TaskSub) {
     const draft = (subTagDrafts[sub.id] || '').trim();
@@ -332,6 +274,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
         const acts = await getTaskActivity(subId);
         setActivityCache((prev) => ({ ...prev, [subId]: acts }));
       } catch (e) {
+        logger.error('[projects] loadActivity failed:', e);
         notify(`加载变更历史失败: ${e}`);
       }
     }
@@ -347,7 +290,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
       await updatePhase(phaseId, phaseEditDraft.title.trim() || '未命名阶段', phaseEditDraft.target_date || undefined, phaseEditDraft.phase_type);
       setEditingPhaseId(null);
       await loadData();
-    } catch (e) { notify(`更新阶段失败: ${e}`); }
+    } catch (e) { logger.error('[projects] commitPhaseEdit failed:', e); notify(`更新阶段失败: ${e}`); }
   }
 
   // ── Task main priority / status ──
@@ -357,13 +300,13 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
     try {
       await updateTaskMain(main.id, main.title, main.status, next);
       await loadData();
-    } catch (e) { notify(`更新优先级失败: ${e}`); }
+    } catch (e) { logger.error('[projects] cycleMainPriority failed:', e); notify(`更新优先级失败: ${e}`); }
   }
   async function handleUpdateMainStatus(main: TaskMain, status: TaskMain['status']) {
     try {
       await updateTaskMain(main.id, main.title, status, main.priority);
       await loadData();
-    } catch (e) { notify(`更新状态失败: ${e}`); }
+    } catch (e) { logger.error('[projects] updateMainStatus failed:', e); notify(`更新状态失败: ${e}`); }
   }
 
   // ── Sub task priority / status ──
@@ -371,7 +314,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
     try {
       await updateTaskSub(sub.id, sub.title, sub.assignee, sub.start_date, sub.due_date, sub.priority, status, sub.tags);
       await loadData();
-    } catch (e) { notify(`更新状态失败: ${e}`); }
+    } catch (e) { logger.error('[projects] updateSubStatus failed:', e); notify(`更新状态失败: ${e}`); }
   }
   async function handleCycleSubPriority(sub: TaskSub) {
     const idx = PRIORITY_ORDER.indexOf(sub.priority);
@@ -379,7 +322,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
     try {
       await updateTaskSub(sub.id, sub.title, sub.assignee, sub.start_date, sub.due_date, next, sub.status, sub.tags);
       await loadData();
-    } catch (e) { notify(`更新优先级失败: ${e}`); }
+    } catch (e) { logger.error('[projects] cycleSubPriority failed:', e); notify(`更新优先级失败: ${e}`); }
   }
 
   // ── Dependencies ──
@@ -388,7 +331,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
     try {
       const rels = await getTaskRelations(subId);
       setRelationsCache((prev) => ({ ...prev, [subId]: rels }));
-    } catch (e) { notify(`加载依赖失败: ${e}`); }
+    } catch (e) { logger.error('[projects] openDepModal failed:', e); notify(`加载依赖失败: ${e}`); }
   }
   function closeDepModal() { setDepModalSubId(null); }
   async function handleAddRelation(fromId: string, toId: string, relationType: TaskRelation['relation_type']) {
@@ -396,14 +339,14 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
       await createTaskRelation(fromId, toId, relationType);
       const rels = await getTaskRelations(fromId);
       setRelationsCache((prev) => ({ ...prev, [fromId]: rels }));
-    } catch (e) { notify(`添加依赖失败: ${e}`); }
+    } catch (e) { logger.error('[projects] addRelation failed:', e); notify(`添加依赖失败: ${e}`); }
   }
   async function handleDeleteRelation(fromId: string, relId: string) {
     try {
       await deleteTaskRelation(relId);
       const rels = await getTaskRelations(fromId);
       setRelationsCache((prev) => ({ ...prev, [fromId]: rels }));
-    } catch (e) { notify(`删除依赖失败: ${e}`); }
+    } catch (e) { logger.error('[projects] deleteRelation failed:', e); notify(`删除依赖失败: ${e}`); }
   }
 
   // ── Toggle phase expansion ──
@@ -464,26 +407,23 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
         </div>
       </div>
 
-      {/* Completion trend (P1-5) */}
-      <CompletionTrendChart data={trend} />
-
       {/* Main Content */}
       <div className="detail-content">
-        {/* Filter / sort bar (P1-3) */}
-        <div className="filter-bar">
-          <div className="filter-bar-row">
-            <div className="filter-search">
-              <span className="filter-search-icon">🔍</span>
-              <input
-                className="form-input filter-search-input"
-                placeholder="搜索子任务 / 负责人 / 标签…"
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-              />
-              {keyword && (
-                <button type="button" className="filter-search-clear" onClick={() => setKeyword('')} title="清除搜索">×</button>
-              )}
-            </div>
+        {/* 顶部工具栏：搜索置顶，直接过滤子任务（P1-3）*/}
+        <div className="detail-top-toolbar">
+          <div className="filter-search top">
+            <span className="filter-search-icon">🔍</span>
+            <input
+              className="form-input filter-search-input"
+              placeholder="搜索子任务 / 负责人 / 标签…"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+            {keyword && (
+              <button type="button" className="filter-search-clear" onClick={() => setKeyword('')} title="清除搜索">×</button>
+            )}
+          </div>
+          <div className="top-toolbar-right">
             <div className="filter-sort">
               <label className="filter-sort-label">排序</label>
               <select
@@ -503,7 +443,10 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
               </button>
             )}
           </div>
+        </div>
 
+        {/* 筛选 chips（P1-3）*/}
+        <div className="filter-bar">
           {allTags.length > 0 && (
             <div className="filter-group">
               <span className="filter-group-label">标签</span>
@@ -523,14 +466,14 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
 
           <div className="filter-group">
             <span className="filter-group-label">状态</span>
-            {STATUS_ORDER.map((s) => (
+            {STATUS_LIST.map((s) => (
               <button
                 key={s}
                 type="button"
                 className={`filter-chip status status-${s}${statusFilter.includes(s) ? ' active' : ''}`}
                 onClick={() => toggleStatusFilter(s)}
               >
-                {STATUS_META[s].icon} {STATUS_META[s].label}
+                {STATUS_META[s].icon} {STATUS_LABELS[s]}
               </button>
             ))}
           </div>
@@ -544,7 +487,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
                 className={`filter-chip priority prio-${p}${priorityFilter.includes(p) ? ' active' : ''}`}
                 onClick={() => togglePriorityFilter(p)}
               >
-                {PRIORITY_META[p].label}
+                {PRIORITY_LABELS[p]}
               </button>
             ))}
           </div>
@@ -593,7 +536,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
               </div>
             ) : (
               phases.map((phase) => {
-                const isExpanded = expandedPhases.has(phase.id);
+                const isExpanded = expandedPhases.has(phase.id) || !!keyword.trim();
                 const stats = getPhaseStats(phase);
                 const phasePct = stats.total === 0 ? 0 : (stats.completed / stats.total) * 100;
                 return (
@@ -694,7 +637,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
                                   <div className="main-title-row">
                                     <button
                                       className={`priority-dot ${main.priority}`}
-                                      title={`优先级：${PRIORITY_META[main.priority].label}（点击切换）`}
+                                      title={`优先级：${PRIORITY_LABELS[main.priority]}（点击切换）`}
                                       onClick={() => handleCycleMainPriority(main)}
                                     />
                                     <span className="main-title">{main.title}</span>
@@ -758,7 +701,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
                                       .sort((a, b) => {
                                         if (sortBy === 'priority') return PRIORITY_ORDER.indexOf(b.priority) - PRIORITY_ORDER.indexOf(a.priority);
                                         if (sortBy === 'due') return (a.due_date || '9999-12-31').localeCompare(b.due_date || '9999-12-31');
-                                        if (sortBy === 'status') return STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status);
+                                        if (sortBy === 'status') return STATUS_LIST.indexOf(a.status) - STATUS_LIST.indexOf(b.status);
                                         return 0;
                                       });
                                     const filtered = activeFilterCount > 0;
@@ -776,7 +719,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
                                       >
                                         <button
                                           className={`priority-dot ${sub.priority}`}
-                                          title={`优先级：${PRIORITY_META[sub.priority].label}（点击切换）`}
+                                          title={`优先级：${PRIORITY_LABELS[sub.priority]}（点击切换）`}
                                           onClick={() => handleCycleSubPriority(sub)}
                                         />
                                         <select
@@ -785,9 +728,9 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
                                           onChange={(e) => handleUpdateSubStatus(sub, e.target.value as TaskStatus)}
                                           title="子任务状态"
                                         >
-                                          {STATUS_ORDER.map((s) => (
+                                          {STATUS_LIST.map((s) => (
                                             <option key={s} value={s}>
-                                              {STATUS_META[s].icon} {STATUS_META[s].label}
+                                              {STATUS_META[s].icon} {STATUS_LABELS[s]}
                                             </option>
                                           ))}
                                         </select>
@@ -1029,48 +972,6 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
                 );
               })
             )}
-          </div>
-        </div>
-
-        {/* Right: Sidebar */}
-        <div className="detail-sidebar">
-          <div className="sidebar-panel">
-            <h4 className="sidebar-title">统计信息</h4>
-            <div className="stat-row">
-              <span className="stat-name">总阶段数</span>
-              <span className="stat-num">{phases.length}</span>
-            </div>
-            <div className="stat-row">
-              <span className="stat-name">总主任务数</span>
-              <span className="stat-num">{phases.reduce((acc, p) => acc + p.mains.length, 0)}</span>
-            </div>
-            <div className="stat-row">
-              <span className="stat-name">总子任务数</span>
-              <span className="stat-num">{phases.reduce((acc, p) => acc + p.mains.reduce((m, main) => m + main.subs.length, 0), 0)}</span>
-            </div>
-            <div className="stat-row">
-              <span className="stat-name">已完成</span>
-              <span className="stat-num">{phases.reduce((acc, p) => acc + p.mains.reduce((m, main) => m + main.subs.filter(s => s.completed).length, 0), 0)}</span>
-            </div>
-          </div>
-
-          <div className="sidebar-panel">
-            <h4 className="sidebar-title">阶段进度</h4>
-            <div className="phase-progress-list">
-              {phases.map((phase) => {
-                const stats = getPhaseStats(phase);
-                const phasePercent = stats.total === 0 ? 0 : (stats.completed / stats.total) * 100;
-                return (
-                  <div key={phase.id} className="phase-progress-item">
-                    <div className="phase-progress-header">
-                      <span className="phase-name">{phase.title}</span>
-                      <span className="phase-percent">{phasePercent.toFixed(0)}%</span>
-                    </div>
-                    <ProgressBar value={phasePercent} height={4} />
-                  </div>
-                );
-              })}
-            </div>
           </div>
         </div>
       </div>

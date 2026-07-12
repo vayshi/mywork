@@ -1,7 +1,7 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { useCmdK } from '@/hooks/useCmdK';
+import { useState, useEffect, useRef } from 'react';
 import { IconSearch } from '@/components/icons';
 import { globalSearch } from '@/services/tauri';
+import { logger } from '../../utils/logger';
 
 interface SearchResult {
   id: string;
@@ -23,22 +23,68 @@ export default function GlobalSearch({ onClose, onNavigate }: GlobalSearchProps)
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Register Cmd+K to re-open (closes first, so Cmd+K reopens)
-  useCmdK(useCallback(() => { /* no-op; parent handles open/close toggle */ }, []));
-
   // Auto-focus
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
 
-  // Search logic
+  // 搜索逻辑：250ms 防抖 + cancelled 标志防止竞态（U6）
   useEffect(() => {
     if (!query.trim()) {
-      // Default: show recent projects + quick commands
+      // 空查询：展示默认快捷命令
       loadDefaultResults();
       return;
     }
-    search(query);
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const ql = query.toLowerCase();
+      const items: SearchResult[] = [];
+
+      // 本地命令匹配
+      const commands = [
+        { id: 'cmd-new', title: '新建项目', keywords: ['新建', '项目', 'create', 'new'] },
+        { id: 'cmd-task', title: '新建任务', keywords: ['新建', '任务', 'task', 'todo'] },
+        { id: 'cmd-note', title: '新建笔记', keywords: ['新建', '笔记', 'note', '写作', 'write'] },
+        { id: 'cmd-search', title: '跳转到项目计划', keywords: ['项目', '计划', 'project', 'module'] },
+        { id: 'cmd-skill', title: '跳转到 Skill 管理', keywords: ['skill', '技能', 'sop'] },
+      ];
+      for (const cmd of commands) {
+        if (cmd.keywords.some((kw) => kw.includes(ql) || ql.includes(kw))) {
+          items.push({
+            id: cmd.id,
+            title: cmd.title,
+            subtitle: '快捷命令',
+            category: 'command',
+          });
+        }
+      }
+
+      // 后端搜索（SQLite + filesystem）
+      try {
+        const hits = await globalSearch(query);
+        if (cancelled) return;
+        for (const hit of hits) {
+          items.push({
+            id: `${hit.category}-${hit.id}`,
+            title: hit.title,
+            subtitle: hit.subtitle,
+            category: hit.category as SearchResult['category'],
+          });
+        }
+      } catch (e) {
+        // 后端不可用 — 保留本地命令匹配结果
+        logger.warn('[search] globalSearch skipped:', e);
+      }
+
+      if (!cancelled) {
+        setResults(items);
+        setSelectedIdx(0);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [query]);
 
   async function loadDefaultResults() {
@@ -47,48 +93,6 @@ export default function GlobalSearch({ onClose, onNavigate }: GlobalSearchProps)
       { id: 'cmd-task', title: '新建任务', subtitle: '切换到项目计划添加任务', category: 'command', action: () => onNavigate?.('projects') },
       { id: 'cmd-note', title: '新建笔记', subtitle: '切换到写作室创建新文件', category: 'command', action: () => onNavigate?.('writing') },
     ];
-    setResults(items);
-    setSelectedIdx(0);
-  }
-
-  async function search(q: string) {
-    const ql = q.toLowerCase();
-    const items: SearchResult[] = [];
-
-    // Quick commands matching
-    const commands = [
-      { id: 'cmd-new', title: '新建项目', keywords: ['新建', '项目', 'create', 'new'] },
-      { id: 'cmd-task', title: '新建任务', keywords: ['新建', '任务', 'task', 'todo'] },
-      { id: 'cmd-note', title: '新建笔记', keywords: ['新建', '笔记', 'note', '写作', 'write'] },
-      { id: 'cmd-search', title: '跳转到项目计划', keywords: ['项目', '计划', 'project', 'module'] },
-      { id: 'cmd-skill', title: '跳转到 Skill 管理', keywords: ['skill', '技能', 'sop'] },
-    ];
-    for (const cmd of commands) {
-      if (cmd.keywords.some((kw) => kw.includes(ql) || ql.includes(kw))) {
-        items.push({
-          id: cmd.id,
-          title: cmd.title,
-          subtitle: '快捷命令',
-          category: 'command',
-        });
-      }
-    }
-
-    // Search backend (SQLite + filesystem)
-    try {
-      const hits = await globalSearch(q);
-      for (const hit of hits) {
-        items.push({
-          id: `${hit.category}-${hit.id}`,
-          title: hit.title,
-          subtitle: hit.subtitle,
-          category: hit.category as SearchResult['category'],
-        });
-      }
-    } catch {
-      // Offline — skip backend search
-    }
-
     setResults(items);
     setSelectedIdx(0);
   }

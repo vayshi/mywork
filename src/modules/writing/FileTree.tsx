@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   createDirectory,
   writeTextFile,
@@ -7,6 +7,7 @@ import {
 } from '@/services/tauri';
 import type { FsEntry } from '@/types';
 import { useNotify } from '@/hooks/useNotify';
+import { useConfirm } from '@/hooks/useConfirm';
 
 interface FileTreeProps {
   tree: FsEntry[];
@@ -16,6 +17,13 @@ interface FileTreeProps {
   onRefresh: () => void;
 }
 
+interface ContextMenuState {
+  x: number;
+  y: number;
+  path: string;
+  name: string;
+}
+
 export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onRefresh }: FileTreeProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [newItemParent, setNewItemParent] = useState<string | null>(null);
@@ -23,7 +31,21 @@ export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onR
   const [newItemIsDir, setNewItemIsDir] = useState(false);
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const { notify } = useNotify();
+  const { confirm, dialog } = useConfirm();
+
+  // 点击外部关闭右键菜单
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    window.addEventListener('click', close);
+    window.addEventListener('contextmenu', close);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('contextmenu', close);
+    };
+  }, [contextMenu]);
 
   function toggleCollapse(path: string) {
     setCollapsed((prev) => {
@@ -55,7 +77,13 @@ export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onR
 
   async function handleDelete(path: string) {
     const name = path.split('/').pop() || path;
-    if (!confirm(`确定删除「${name}」吗？此操作不可恢复。`)) return;
+    const ok = await confirm({
+      title: '删除文件',
+      message: `确定删除「${name}」吗？此操作不可恢复。`,
+      danger: true,
+      confirmLabel: '删除',
+    });
+    if (!ok) return;
     try {
       await deleteFileOrDir(path);
       onRefresh();
@@ -101,12 +129,7 @@ export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onR
           }}
           onContextMenu={(e) => {
             e.preventDefault();
-            const action = prompt(`操作: rename / delete (${entry.name})`);
-            if (action === 'delete') handleDelete(entry.path);
-            else if (action === 'rename') {
-              setRenamingPath(entry.path);
-              setRenameValue(entry.name);
-            }
+            setContextMenu({ x: e.clientX, y: e.clientY, path: entry.path, name: entry.name });
           }}
         >
           <span className="tree-icon">{entry.is_dir ? (isCollapsed ? '📁' : '📂') : '📄'}</span>
@@ -175,6 +198,36 @@ export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onR
           tree.map((entry) => renderEntry(entry, 0))
         )}
       </div>
+
+      {/* 右键菜单：替代原生 prompt 的 rename/delete 二选一交互 */}
+      {contextMenu && (
+        <div
+          className="tree-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+        >
+          <button
+            className="tree-context-item"
+            onClick={() => {
+              setRenamingPath(contextMenu.path);
+              setRenameValue(contextMenu.name);
+              setContextMenu(null);
+            }}
+          >
+            ✏️ 重命名
+          </button>
+          <button
+            className="tree-context-item danger"
+            onClick={() => {
+              handleDelete(contextMenu.path);
+              setContextMenu(null);
+            }}
+          >
+            🗑 删除
+          </button>
+        </div>
+      )}
+
+      {dialog}
     </div>
   );
 }

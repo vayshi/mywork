@@ -8,6 +8,7 @@ import {
 } from '@/services/tauri';
 import { useAsyncData } from '@/hooks/useAsyncData';
 import { useNotify } from '@/hooks/useNotify';
+import { useConfirm } from '@/hooks/useConfirm';
 import Card from './Card';
 
 interface SectionProps {
@@ -40,6 +41,7 @@ function emptyContentFor(type: DashboardCardType): string {
  */
 export default function Section({ section, onDeleted }: SectionProps) {
   const { notify } = useNotify();
+  const { confirm, dialog } = useConfirm();
   const [title, setTitle] = useState(section.title);
   const [collapsed, setCollapsed] = useState(section.collapsed);
 
@@ -101,7 +103,13 @@ export default function Section({ section, onDeleted }: SectionProps) {
   };
 
   const handleDeleteSection = async () => {
-    if (!confirm(`确认删除分区「${section.title}」及其所有卡片？`)) return;
+    const ok = await confirm({
+      title: '删除分区',
+      message: `确认删除分区「${section.title}」及其所有卡片？`,
+      danger: true,
+      confirmLabel: '删除',
+    });
+    if (!ok) return;
     try {
       await deleteDashboardSection(section.id);
       onDeleted(section.id);
@@ -143,6 +151,7 @@ export default function Section({ section, onDeleted }: SectionProps) {
           <Card key={c.id} card={c} onDeleted={handleCardDeleted} />
         ))}
       </div>
+      {dialog}
     </div>
   );
 }

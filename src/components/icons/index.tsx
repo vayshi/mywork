@@ -89,12 +89,11 @@ export function IconDashboard({ size = 18, className }: IconProps) {
   );
 }
 
-export function IconConcierge({ size = 18, className }: IconProps) {
+export function IconMemory({ size = 18, className }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2" className={className}>
-      <circle cx="12" cy="12" r="9" />
-      <polygon points="16.5 7.5 14 14 7.5 16.5 10 10 16.5 7.5" fill="currentColor" stroke="none" opacity="0.9" />
-      <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+      <path d="M12 2a4 4 0 0 0-4 4 4 4 0 0 0-3 7 4 4 0 0 0 3 7 4 4 0 0 0 8 0 4 4 0 0 0 3-7 4 4 0 0 0-3-7 4 4 0 0 0-4-4z" />
+      <path d="M12 6v12" opacity="0.4" />
     </svg>
   );
 }

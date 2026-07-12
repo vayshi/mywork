@@ -7,7 +7,7 @@
 use crate::db::AppState;
 use rusqlite::Connection;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -108,7 +108,10 @@ pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
     ) {
         Ok(s) => s,
         Err(e) => {
-            log::error!("scan: prepare subs failed: {}", e);
+            log::error!(
+                "[agent] scan_project_risks failed: error=prepare subs: {}",
+                e
+            );
             return findings;
         }
     };
@@ -126,7 +129,7 @@ pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
         }) {
         Ok(rows) => rows.filter_map(|r| r.ok()).collect(),
         Err(e) => {
-            log::error!("scan: query subs failed: {}", e);
+            log::error!("[agent] scan_project_risks failed: error=query subs: {}", e);
             return findings;
         }
     };
@@ -139,19 +142,49 @@ pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
         sub_priority.insert(s.0.clone(), s.4.clone());
     }
 
-    // 2) 依赖关系（用于 conflict）
+    // 2) 依赖关系（用于 conflict）—— 预构建 to_id → Vec<from_id> 索引，将 O(N×R) 降为 O(N+E)
     let relations: Vec<(String, String, String)> = conn
         .prepare("SELECT from_id, to_id, relation_type FROM task_relations")
         .map(|mut stmt| {
             stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
             })
             .map(|rows| rows.filter_map(|r| r.ok()).collect())
             .unwrap_or_default()
         })
         .unwrap_or_default();
+    // 仅保留 blocked_by 关系，按 to_id 分组，避免逐任务全量扫描 relations
+    let mut blocked_by_map: HashMap<String, Vec<String>> = HashMap::new();
+    for (from_id, to_id, rel_type) in &relations {
+        if rel_type == "blocked_by" {
+            blocked_by_map
+                .entry(to_id.clone())
+                .or_default()
+                .push(from_id.clone());
+        }
+    }
 
-    // 3) 逐任务判定
+    // 3) 批量预查 stagnant 任务（in_progress 且 7 天内无活动），避免逐任务 N+1 查询
+    let stagnant_ids: HashSet<String> = conn
+        .prepare(
+            "SELECT ts.id FROM task_subs ts \
+             LEFT JOIN (SELECT task_id, MAX(changed_at) AS last FROM task_activity_log GROUP BY task_id) tal \
+                ON tal.task_id = ts.id \
+             WHERE ts.status='in_progress' \
+               AND (tal.last IS NULL OR tal.last < datetime('now','localtime','-7 days'))",
+        )
+        .map(|mut stmt| {
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .map(|rows| rows.filter_map(|r| r.ok()).collect())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+
+    // 4) 逐任务判定
     for s in &subs {
         let (id, title, due_date, status, priority, project_id, project_title) = s;
         let due_empty = due_date.is_empty();
@@ -170,12 +203,22 @@ pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
                 .unwrap_or(1);
             match ord {
                 -1 => findings.push(make_finding(
-                    conn, project_id, project_title, "overdue", "high",
-                    &format!("「{}」已逾期", title), "截止日期早于今天，建议优先处理或重新排期", id,
+                    project_id,
+                    project_title,
+                    "overdue",
+                    "high",
+                    &format!("「{}」已逾期", title),
+                    "截止日期早于今天，建议优先处理或重新排期",
+                    id,
                 )),
                 0 => findings.push(make_finding(
-                    conn, project_id, project_title, "near_due", "medium",
-                    &format!("「{}」临近截止", title), "2 天内到期，请确认进度", id,
+                    project_id,
+                    project_title,
+                    "near_due",
+                    "medium",
+                    &format!("「{}」临近截止", title),
+                    "2 天内到期，请确认进度",
+                    id,
                 )),
                 _ => {}
             }
@@ -184,19 +227,29 @@ pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
         // priority：urgent 但未设截止日期（未排期的高优）
         if priority == "urgent" && due_empty {
             findings.push(make_finding(
-                conn, project_id, project_title, "priority", "medium",
-                &format!("「{}」为高优先级但未设截止日期", title), "紧急任务缺少排期，建议补一个截止日期", id,
+                project_id,
+                project_title,
+                "priority",
+                "medium",
+                &format!("「{}」为高优先级但未设截止日期", title),
+                "紧急任务缺少排期，建议补一个截止日期",
+                id,
             ));
         }
 
-        // conflict：被某未完成任务 blocked_by
-        for (from_id, to_id, rel_type) in &relations {
-            if rel_type == "blocked_by" && to_id == id {
+        // conflict：被某未完成任务 blocked_by（O(1) 查表，不再遍历全部 relations）
+        if let Some(blockers) = blocked_by_map.get(id) {
+            for from_id in blockers {
                 if let Some(blk_status) = sub_status.get(from_id) {
                     if blk_status != "done" && blk_status != "cancelled" {
                         findings.push(make_finding(
-                            conn, project_id, project_title, "conflict", "medium",
-                            &format!("「{}」受阻于前置任务", title), "存在未完成的依赖（blocked_by），请先推动前置任务", id,
+                            project_id,
+                            project_title,
+                            "conflict",
+                            "medium",
+                            &format!("「{}」受阻于前置任务", title),
+                            "存在未完成的依赖（blocked_by），请先推动前置任务",
+                            id,
                         ));
                         break;
                     }
@@ -204,24 +257,17 @@ pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
             }
         }
 
-        // stagnant：in_progress 但 7 天内无活动
-        if status == "in_progress" {
-            let stale: i32 = conn
-                .query_row(
-                    "SELECT CASE WHEN MAX(tal.changed_at) IS NULL THEN 1 \
-                                WHEN MAX(tal.changed_at) < datetime('now','localtime','-7 days') THEN 1 \
-                                ELSE 0 END \
-                     FROM task_activity_log tal WHERE tal.task_id = ?1",
-                    rusqlite::params![id],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-            if stale == 1 {
-                findings.push(make_finding(
-                    conn, project_id, project_title, "stagnant", "low",
-                    &format!("「{}」进展停滞", title), "进行中但 7 天内无变更记录，可能卡住", id,
-                ));
-            }
+        // stagnant：in_progress 但 7 天内无活动（HashSet O(1) 查找，使用预批量查询结果）
+        if status == "in_progress" && stagnant_ids.contains(id) {
+            findings.push(make_finding(
+                project_id,
+                project_title,
+                "stagnant",
+                "low",
+                &format!("「{}」进展停滞", title),
+                "进行中但 7 天内无变更记录，可能卡住",
+                id,
+            ));
         }
     }
 
@@ -246,10 +292,18 @@ pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
         })
         .unwrap_or_default();
     for (pid, ptitle, inp, urg) in &overloads {
-        let detail = format!("进行中任务 {} 个、紧急未完成 {} 个，可能超出并行承载", inp, urg);
+        let detail = format!(
+            "进行中任务 {} 个、紧急未完成 {} 个，可能超出并行承载",
+            inp, urg
+        );
         findings.push(make_finding(
-            conn, pid, ptitle, "overload", "medium",
-            &format!("「{}」负载偏高", ptitle), &detail, "",
+            pid,
+            ptitle,
+            "overload",
+            "medium",
+            &format!("「{}」负载偏高", ptitle),
+            &detail,
+            "",
         ));
     }
 
@@ -258,7 +312,6 @@ pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
 
 #[allow(clippy::too_many_arguments)]
 fn make_finding(
-    _conn: &Connection,
     project_id: &str,
     project_title: &str,
     risk_type: &str,
@@ -286,7 +339,11 @@ pub fn persist_findings(conn: &Connection, findings: &[RiskFinding]) {
         .prepare("SELECT project_id, risk_type, task_id FROM risk_findings WHERE dismissed = 1")
         .map(|mut stmt| {
             stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
             })
             .map(|rows| rows.filter_map(|r| r.ok()).collect())
             .unwrap_or_default()
@@ -302,9 +359,26 @@ pub fn persist_findings(conn: &Connection, findings: &[RiskFinding]) {
         })
         .collect();
 
-    let _ = conn.execute("DELETE FROM risk_findings WHERE dismissed = 0", []);
+    // 用事务包裹 DELETE + INSERT，保证原子性：中途失败时 Transaction drop 自动回滚
+    let tx = match conn.unchecked_transaction() {
+        Ok(tx) => tx,
+        Err(e) => {
+            log::error!(
+                "[agent] persist_findings failed: error=begin transaction: {}",
+                e
+            );
+            return;
+        }
+    };
+    if let Err(e) = tx.execute("DELETE FROM risk_findings WHERE dismissed = 0", []) {
+        log::error!(
+            "[agent] persist_findings failed: error=delete risk findings: {}",
+            e
+        );
+        return; // tx drop 会自动回滚
+    }
     for f in &kept {
-        if let Err(e) = conn.execute(
+        if let Err(e) = tx.execute(
             "INSERT INTO risk_findings (id, project_id, project_title, risk_type, severity, title, detail, task_id, created_at, dismissed) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)",
             rusqlite::params![
@@ -312,8 +386,15 @@ pub fn persist_findings(conn: &Connection, findings: &[RiskFinding]) {
                 f.title, f.detail, f.task_id, f.created_at
             ],
         ) {
-            log::error!("Failed to persist risk finding: {}", e);
+            log::error!("[agent] persist_findings failed: error=persist risk finding: {}", e);
+            return; // tx drop 会自动回滚
         }
+    }
+    if let Err(e) = tx.commit() {
+        log::error!(
+            "[agent] persist_findings failed: error=commit transaction: {}",
+            e
+        );
     }
 }
 
@@ -324,11 +405,13 @@ pub fn run_scan_and_emit(app: &AppHandle) {
     if !state.is_sentinel_enabled() {
         return;
     }
+    log::debug!("[agent] sentinel scan start");
+    let start = std::time::Instant::now();
     let findings = {
         let conn = match state.db.lock() {
             Ok(c) => c,
             Err(e) => {
-                log::error!("sentinel: db lock poisoned: {}", e);
+                log::error!("[agent] sentinel db lock failed: error={}", e);
                 return;
             }
         };
@@ -336,6 +419,11 @@ pub fn run_scan_and_emit(app: &AppHandle) {
         persist_findings(&conn, &f);
         f
     };
+    log::info!(
+        "[agent] sentinel scan done: duration_ms={} findings={}",
+        start.elapsed().as_millis(),
+        findings.len()
+    );
     let _ = app.emit("sentinel-findings", &findings);
 }
 
@@ -362,20 +450,29 @@ pub fn start_sentinel_watcher(app: AppHandle) {
 
 #[tauri::command]
 pub fn get_health_scores(state: State<AppState>) -> Result<Vec<HealthScore>, String> {
-    let db = state.db.lock().map_err(|e| e.to_string())?;
+    let db = state.db.lock().map_err(|e| {
+        log::error!("[agent] get_health_scores lock failed: error={}", e);
+        e.to_string()
+    })?;
     Ok(compute_all_health(&db))
 }
 
 #[tauri::command]
 pub fn get_risk_findings(state: State<AppState>) -> Result<Vec<RiskFinding>, String> {
-    let db = state.db.lock().map_err(|e| e.to_string())?;
+    let db = state.db.lock().map_err(|e| {
+        log::error!("[agent] get_risk_findings lock failed: error={}", e);
+        e.to_string()
+    })?;
     let mut stmt = db
         .prepare(
             "SELECT id, project_id, project_title, risk_type, severity, title, detail, task_id, created_at \
              FROM risk_findings WHERE dismissed = 0 \
              ORDER BY CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, created_at DESC",
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            log::error!("[agent] get_risk_findings prepare failed: error={}", e);
+            e.to_string()
+        })?;
     let rows = stmt
         .query_map([], |r| {
             Ok(RiskFinding {
@@ -390,7 +487,10 @@ pub fn get_risk_findings(state: State<AppState>) -> Result<Vec<RiskFinding>, Str
                 created_at: r.get(8)?,
             })
         })
-        .map_err(|e| e.to_string())?
+        .map_err(|e| {
+            log::error!("[agent] get_risk_findings query_map failed: error={}", e);
+            e.to_string()
+        })?
         .filter_map(|r| r.ok())
         .collect();
     Ok(rows)
@@ -398,9 +498,23 @@ pub fn get_risk_findings(state: State<AppState>) -> Result<Vec<RiskFinding>, Str
 
 #[tauri::command]
 pub fn dismiss_finding(state: State<AppState>, id: String) -> Result<(), String> {
-    let db = state.db.lock().map_err(|e| e.to_string())?;
-    db.execute("UPDATE risk_findings SET dismissed = 1 WHERE id = ?1", rusqlite::params![id])
-        .map_err(|e| e.to_string())?;
+    log::info!("[agent] dismiss_finding: id={}", id);
+    let db = state.db.lock().map_err(|e| {
+        log::error!("[agent] dismiss_finding lock failed: id={} error={}", id, e);
+        e.to_string()
+    })?;
+    db.execute(
+        "UPDATE risk_findings SET dismissed = 1 WHERE id = ?1",
+        rusqlite::params![id],
+    )
+    .map_err(|e| {
+        log::error!(
+            "[agent] dismiss_finding execute failed: id={} error={}",
+            id,
+            e
+        );
+        e.to_string()
+    })?;
     Ok(())
 }
 
@@ -449,8 +563,11 @@ mod tests {
     }
 
     fn seed_project(conn: &Connection, id: &str) {
-        conn.execute("INSERT INTO projects (id, title) VALUES (?1, ?2)", rusqlite::params![id, id])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, title) VALUES (?1, ?2)",
+            rusqlite::params![id, id],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO task_phases (id, project_id, title) VALUES (?1, ?2, ?3)",
             rusqlite::params![format!("{id}-ph"), id, "ph"],
@@ -497,7 +614,9 @@ mod tests {
         )
         .unwrap();
         let findings = scan_project_risks(&c);
-        assert!(findings.iter().any(|f| f.risk_type == "overdue" && f.severity == "high"));
+        assert!(findings
+            .iter()
+            .any(|f| f.risk_type == "overdue" && f.severity == "high"));
     }
 
     #[test]
@@ -511,5 +630,56 @@ mod tests {
         .unwrap();
         let findings = scan_project_risks(&c);
         assert!(findings.iter().any(|f| f.risk_type == "priority"));
+    }
+
+    /// 验证 persist_findings 先 DELETE 后 INSERT 的事务行为：
+    /// 再次调用应清空旧的活跃记录后写入新数据，而非追加
+    #[test]
+    fn test_persist_findings_replaces_existing() {
+        let conn = setup();
+        seed_project(&conn, "p1");
+        conn.execute(
+            "INSERT INTO task_subs (id, main_id, title, due_date, status, priority) \
+             VALUES ('ts1', 'p1-m', 'Sub 1', '2000-01-01', 'todo', 'normal')",
+            [],
+        )
+        .unwrap();
+
+        let findings = vec![RiskFinding {
+            id: "f1".to_string(),
+            project_id: "p1".to_string(),
+            project_title: "p1".to_string(),
+            risk_type: "stagnant".to_string(),
+            severity: "medium".to_string(),
+            title: "任务停滞".to_string(),
+            detail: "7天无活动".to_string(),
+            task_id: "ts1".to_string(),
+            created_at: "2026-07-12T00:00:00".to_string(),
+        }];
+        persist_findings(&conn, &findings);
+
+        let count: i32 = conn
+            .query_row("SELECT COUNT(*) FROM risk_findings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+
+        // 再次调用，验证 DELETE 旧活跃数据后 INSERT 新数据
+        let findings2 = vec![RiskFinding {
+            id: "f2".to_string(),
+            project_id: "p1".to_string(),
+            project_title: "p1".to_string(),
+            risk_type: "conflict".to_string(),
+            severity: "high".to_string(),
+            title: "任务冲突".to_string(),
+            detail: "依赖循环".to_string(),
+            task_id: "ts1".to_string(),
+            created_at: "2026-07-12T00:00:00".to_string(),
+        }];
+        persist_findings(&conn, &findings2);
+
+        let count: i32 = conn
+            .query_row("SELECT COUNT(*) FROM risk_findings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1, "persist_findings 应先 DELETE 旧活跃数据");
     }
 }

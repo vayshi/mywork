@@ -46,23 +46,29 @@ export default function SentinelBar() {
       return;
     }
 
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
 
     setLoading(true);
     getRiskFindings()
-      .then(setFindings)
-      .catch((e) => notify(`哨兵加载失败: ${e}`))
-      .finally(() => setLoading(false));
+      .then((f) => { if (!cancelled) setFindings(f); })
+      .catch((e) => { if (!cancelled) notify(`哨兵加载失败: ${e}`); })
+      .finally(() => { if (!cancelled) setLoading(false); });
 
     listen<RiskFinding[]>('sentinel-findings', (event) => {
-      setFindings(event.payload);
+      if (!cancelled) setFindings(event.payload);
     })
       .then((fn) => {
-        unlisten = fn;
+        // 组件在 listen resolve 前已卸载，立即取消订阅
+        if (cancelled) fn();
+        else unlisten = fn;
       })
       .catch(() => {});
 
-    return () => unlisten?.();
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
   }, [enabled, notify]);
 
   const handleToggle = async () => {

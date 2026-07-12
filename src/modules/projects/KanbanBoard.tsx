@@ -26,8 +26,12 @@ export default function KanbanBoard({ projectId }: KanbanBoardProps) {
     true,
     [],
   );
-  const [newTitle, setNewTitle] = useState('');
-  const [newTags, setNewTags] = useState('');
+  // 每列独立的输入状态，避免三列共享同一输入
+  const [inputs, setInputs] = useState<Record<ColumnId, { title: string; tags: string }>>({
+    todo: { title: '', tags: '' },
+    in_progress: { title: '', tags: '' },
+    done: { title: '', tags: '' },
+  });
   const dragItem = useRef<{ card: KanbanCard; fromCol: ColumnId } | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<ColumnId | null>(null);
@@ -76,13 +80,13 @@ export default function KanbanBoard({ projectId }: KanbanBoardProps) {
 
   // ── Create Card ──
   async function handleAddCard(col: ColumnId) {
-    if (!newTitle.trim() || !projectId) return;
+    const input = inputs[col];
+    if (!input.title.trim() || !projectId) return;
     try {
-      const tags = newTags.trim() ? JSON.stringify(newTags.split(',').map((t) => t.trim())) : '[]';
-      const created = await createKanbanCard(projectId, col, newTitle.trim(), tags);
+      const tags = input.tags.trim() ? JSON.stringify(input.tags.split(',').map((t: string) => t.trim())) : '[]';
+      const created = await createKanbanCard(projectId, col, input.title.trim(), tags);
       setCards((prev) => [...prev, created]);
-      setNewTitle('');
-      setNewTags('');
+      setInputs((prev) => ({ ...prev, [col]: { title: '', tags: '' } }));
       notify('卡片已添加', 'success');
     } catch { notify('添加卡片失败'); }
   }
@@ -156,15 +160,15 @@ export default function KanbanBoard({ projectId }: KanbanBoardProps) {
                 <input
                   className="inline-input small"
                   placeholder="卡片标题"
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
+                  value={inputs[col.id].title}
+                  onChange={(e) => setInputs((prev) => ({ ...prev, [col.id]: { ...prev[col.id], title: e.target.value } }))}
                   onKeyDown={(e) => e.key === 'Enter' && handleAddCard(col.id)}
                 />
                 <input
                   className="inline-input small"
                   placeholder="标签 (逗号分隔)"
-                  value={newTags}
-                  onChange={(e) => setNewTags(e.target.value)}
+                  value={inputs[col.id].tags}
+                  onChange={(e) => setInputs((prev) => ({ ...prev, [col.id]: { ...prev[col.id], tags: e.target.value } }))}
                 />
                 <button className="btn btn-primary btn-xs" onClick={() => handleAddCard(col.id)}>+</button>
               </div>

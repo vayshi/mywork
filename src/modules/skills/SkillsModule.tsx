@@ -18,6 +18,8 @@ import type { Skill, SkillCategory } from '@/types';
 import { useAsyncData } from '@/hooks/useAsyncData';
 import { useNotify } from '@/hooks/useNotify';
 import SkillLane from './SkillLane';
+import { ConfirmDialog } from '@/components/common';
+import { logger } from '../../utils/logger';
 import './skills.css';
 
 /** 翻译进度事件 payload */
@@ -56,25 +58,35 @@ export default function SkillsModule() {
     [catId: string]: 'before' | 'after' | 'body' | null;
   }>({});
   const [debugInfo, setDebugInfo] = useState('');
+  const [pendingDeleteCat, setPendingDeleteCat] = useState<SkillCategory | null>(null);
+  const [deletingCat, setDeletingCat] = useState(false);
   const { notify } = useNotify();
 
   /** 监听翻译进度事件 */
   useEffect(() => {
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     (async () => {
       try {
         const { listen } = await import('@tauri-apps/api/event');
-        unlisten = await listen<TranslateProgress>('skill-translate-progress', (e) => {
+        const fn = await listen<TranslateProgress>('skill-translate-progress', (e) => {
+          if (cancelled) return;
           setTranslateProgress(e.payload);
           if (e.payload.error) {
             notify(`翻译失败: ${e.payload.error}`);
           }
         });
+        // 组件在 listen resolve 前已卸载，立即取消订阅
+        if (cancelled) fn();
+        else unlisten = fn;
       } catch {
         // 非 Tauri 环境（测试）忽略
       }
     })();
-    return () => unlisten?.();
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
   }, [notify]);
 
   /** 批量翻译摘要为中文（异步，带进度反馈） */
@@ -90,6 +102,7 @@ export default function SkillsModule() {
         notify('无需翻译（已为中文或无摘要）');
       }
     } catch (e) {
+      logger.error('[skills] translate failed:', e);
       notify(`翻译失败: ${e}`);
     }
     setTranslating(false);
@@ -101,8 +114,9 @@ export default function SkillsModule() {
     try {
       const info = await debugSkillsState();
       setDebugInfo(info);
-      console.log('[Skills Debug]', info);
+      logger.debug('[skills] debug state:', info);
     } catch (e) {
+      logger.error('[skills] debug failed:', e);
       setDebugInfo(`诊断失败: ${e}`);
     }
   }
@@ -144,7 +158,7 @@ export default function SkillsModule() {
   async function handleScan() {
     setScanning(true);
     try {
-      const root = await getSetting('skills_root').catch(() => '');
+      const root = await getSetting('skills_root').catch((e) => { logger.warn('[skills] getSetting skipped:', e); return ''; });
       const dir = root || './skills';
       await scanSkillsDirectory(dir);
       await reload();
@@ -152,6 +166,7 @@ export default function SkillsModule() {
       const fresh = await getSkillCategories();
       setCategories(fresh);
     } catch (e) {
+      logger.error('[skills] scan failed:', e);
       notify(`扫描失败: ${e}`);
     }
     setScanning(false);
@@ -163,7 +178,8 @@ export default function SkillsModule() {
     try {
       const content = await readTextFile(skill.file_path);
       setEditContent(content);
-    } catch {
+    } catch (e) {
+      logger.warn('[skills] readSkillFile failed, using default content:', e);
       setEditContent(`# ${skill.title}\n\n> ${skill.excerpt}\n\n<!-- Create content here -->`);
     }
   }
@@ -175,6 +191,7 @@ export default function SkillsModule() {
       setEditingSkill(null);
       await reload();
     } catch (e) {
+      logger.error('[skills] saveEdit failed:', e);
       notify(`保存失败: ${e}`);
     }
   }
@@ -186,6 +203,7 @@ export default function SkillsModule() {
       const cat = await createSkillCategory('新分类', '');
       setCategories((prev) => [...prev, cat]);
     } catch (e) {
+      logger.error('[skills] createCategory failed:', e);
       notify(`创建分类失败: ${e}`);
     }
   }
@@ -196,6 +214,7 @@ export default function SkillsModule() {
       await updateSkillCategory(id, name, undefined);
       setCategories((prev) => prev.map((c) => (c.id === id ? { ...c, name } : c)));
     } catch (e) {
+      logger.error('[skills] renameCategory failed:', e);
       notify(`重命名失败: ${e}`);
     }
   }
@@ -206,12 +225,19 @@ export default function SkillsModule() {
       await updateSkillCategory(id, undefined, color);
       setCategories((prev) => prev.map((c) => (c.id === id ? { ...c, color } : c)));
     } catch (e) {
+      logger.error('[skills] recolorCategory failed:', e);
       notify(`换色失败: ${e}`);
     }
   }
 
-  // ── 删除分类 ──
-  async function handleDeleteCategory(id: string) {
+  // ── 删除分类（经确认弹窗后执行）──
+  function requestDeleteCategory(id: string) {
+    const cat = categories.find((c) => c.id === id)
+      ?? orderedCategories.find((c) => c.id === id);
+    if (cat) setPendingDeleteCat(cat);
+  }
+
+  async function deleteCategoryNow(id: string) {
     try {
       await deleteSkillCategory(id);
       setCategories((prev) => prev.filter((c) => c.id !== id));
@@ -219,8 +245,21 @@ export default function SkillsModule() {
       setSkills((prev) =>
         prev.map((s) => (s.category === id ? { ...s, category: '_uncategorized' } : s))
       );
+      notify('分类已删除');
     } catch (e) {
+      logger.error('[skills] deleteCategory failed:', e);
       notify(`删除分类失败: ${e}`);
+    }
+  }
+
+  async function confirmDeleteCategory() {
+    if (!pendingDeleteCat) return;
+    setDeletingCat(true);
+    try {
+      await deleteCategoryNow(pendingDeleteCat.id);
+    } finally {
+      setDeletingCat(false);
+      setPendingDeleteCat(null);
     }
   }
 
@@ -236,6 +275,7 @@ export default function SkillsModule() {
     try {
       await moveSkillCategory(skillId, targetCategoryId, newSortOrder);
     } catch (e) {
+      logger.error('[skills] moveSkill failed:', e);
       notify(`移动失败: ${e}`);
       // 回滚
       setSkills((prev) => {
@@ -273,6 +313,7 @@ export default function SkillsModule() {
     try {
       await reorderSkillCategories(ids);
     } catch (e) {
+      logger.error('[skills] dropOnHeader failed:', e);
       notify(`重排失败: ${e}`);
       reload();
     }
@@ -337,7 +378,7 @@ export default function SkillsModule() {
               onMoveSkill={handleMoveSkill}
               onRenameCategory={handleRenameCategory}
               onRecolorCategory={handleRecolorCategory}
-              onDeleteCategory={handleDeleteCategory}
+              onDeleteCategory={requestDeleteCategory}
               onEditSkill={handleEdit}
               onDropOnHeader={handleDropOnHeader}
               isDragOver={dragOverState[cat.id] || null}
@@ -357,7 +398,19 @@ export default function SkillsModule() {
       {/* 编辑弹窗 */}
       {editingSkill && (
         <div className="edit-overlay" onClick={() => setEditingSkill(null)}>
-          <div className="edit-modal" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="edit-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`编辑 ${editingSkill.title}`}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setEditingSkill(null);
+              }
+            }}
+          >
             <div className="edit-modal-header">
               <h3>{editingSkill.title}</h3>
               <div>
@@ -374,10 +427,28 @@ export default function SkillsModule() {
               value={editContent}
               onChange={(e) => setEditContent(e.target.value)}
               spellCheck={false}
+              autoFocus
             />
           </div>
         </div>
       )}
+
+      {/* 删除分类确认 */}
+      <ConfirmDialog
+        open={pendingDeleteCat !== null}
+        danger
+        title="删除分类？"
+        message={
+          <>
+            分类 <strong>{pendingDeleteCat?.name}</strong> 下的所有 Skill 将移入「未分类」。
+            确定继续吗？此操作无法撤销。
+          </>
+        }
+        confirmLabel="删除分类"
+        loading={deletingCat}
+        onConfirm={confirmDeleteCategory}
+        onCancel={() => setPendingDeleteCat(null)}
+      />
     </section>
   );
 }

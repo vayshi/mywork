@@ -4,7 +4,7 @@
 // 注意：`on_line` 在 Rust 中若用 `&dyn Fn` 会因借用无法满足 `spawn_blocking`
 // 的 `'static` 约束而编译失败，故采用 `Option<Arc<dyn Fn(String) + Send + Sync>>`。
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// 从 AI 的自由文本中提取第一个 JSON 对象。
 /// 兼容 ```json 围栏与裸 `{...}` 负载（与旧 chat.rs 实现一致）。
@@ -54,44 +54,34 @@ pub(crate) async fn build_plan_from_provider(
     desc: &str,
     on_line: Option<Arc<dyn Fn(String) + Send + Sync>>,
 ) -> Result<serde_json::Value, String> {
+    log::info!("[plan] build_plan_from_provider: start");
     let provider = crate::adapter::first_available_provider().ok_or_else(|| {
+        log::error!("[plan] build_plan_from_provider no ai provider found");
         "未检测到可用的本地 AI CLI（claude/codex/opencode/gemini）".to_string()
     })?;
+    log::info!(
+        "[plan] build_plan_from_provider provider selected: provider={}",
+        provider.display_name()
+    );
     let prompt = plan_prompt(desc);
 
-    let captured: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
-    let captured_clone = captured.clone();
-    let exec_result: Arc<Mutex<Result<(), String>>> = Arc::new(Mutex::new(Ok(())));
-    let exec_result_clone = exec_result.clone();
-
-    tokio::task::spawn_blocking(move || {
-        let cb = on_line;
-        let r = provider.execute(&prompt, &|line: String| {
-            if let Some(f) = &cb {
-                f(line.clone());
-            }
-            if let Ok(mut o) = captured_clone.lock() {
-                o.push_str(&line);
-                o.push('\n');
-            }
-        });
-        if let Ok(mut g) = exec_result_clone.lock() {
-            *g = r;
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-
-    let raw = captured.lock().map_err(|e| e.to_string())?.clone();
-    // 仅在无输出时，把 CLI 执行错误上抛（有输出则尽量解析）
-    {
-        let g = exec_result.lock().map_err(|e| e.to_string())?;
-        if g.is_err() && raw.trim().is_empty() {
-            return Err(g.clone().unwrap_err());
-        }
-    }
+    let raw = crate::adapter::run_provider_capture(provider, &prompt, on_line)
+        .await
+        .map_err(|e| {
+            log::error!(
+                "[plan] build_plan_from_provider run_provider_capture failed: error={}",
+                e
+            );
+            e
+        })?;
     let json = extract_json(&raw);
-    serde_json::from_str(&json).map_err(|e| format!("Bad JSON: {}", e))
+    serde_json::from_str(&json).map_err(|e| {
+        log::error!(
+            "[plan] build_plan_from_provider parse json failed: error={}",
+            e
+        );
+        format!("Bad JSON: {}", e)
+    })
 }
 
 #[cfg(test)]
@@ -117,7 +107,10 @@ mod tests {
     fn test_extract_json_nested_braces() {
         let raw = "prefix {\"a\":{\"b\":{\"c\":3}}} suffix";
         let j = extract_json(raw);
-        assert_eq!(j, "{\"a\":{\"b\":{\"c\":3}}}", "嵌套大括号应正确配平，实际: {j}");
+        assert_eq!(
+            j, "{\"a\":{\"b\":{\"c\":3}}}",
+            "嵌套大括号应正确配平，实际: {j}"
+        );
     }
 
     #[test]
@@ -136,6 +129,9 @@ mod tests {
             j.starts_with('{') && j.ends_with('}'),
             "应跳过 CLI 噪声并提取 JSON 对象，实际: {j}"
         );
-        assert!(serde_json::from_str::<serde_json::Value>(&j).is_ok(), "提取结果应可被解析");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&j).is_ok(),
+            "提取结果应可被解析"
+        );
     }
 }

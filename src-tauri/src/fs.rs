@@ -148,7 +148,12 @@ pub fn validate_path(path_str: &str, root: &Path) -> Result<PathBuf, String> {
 pub fn get_allowed_roots(state: &AppState) -> Result<Vec<PathBuf>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     let mut roots = Vec::new();
-    for key in &["workspace_root", "review_root", "skills_root", "writing_root"] {
+    for key in &[
+        "workspace_root",
+        "review_root",
+        "skills_root",
+        "writing_root",
+    ] {
         if let Ok(val) = get_setting_sync(&conn, key) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
@@ -167,7 +172,10 @@ pub fn get_allowed_roots(state: &AppState) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Validate that a path falls within at least one of the allowed roots.
-pub fn validate_path_any_root(path_str: &str, allowed_roots: &[PathBuf]) -> Result<PathBuf, String> {
+pub fn validate_path_any_root(
+    path_str: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
     for root in allowed_roots {
         if let Ok(safe) = validate_path(path_str, root) {
             return Ok(safe);
@@ -184,9 +192,7 @@ pub fn validate_path_any_root(path_str: &str, allowed_roots: &[PathBuf]) -> Resu
     ))
 }
 
-/// Read a directory tree under `path`, bounded by `depth` (default 3) and
-/// `max_entries` (default 5000). When the entry cap is hit, traversal stops
-/// early and a warning is logged so the user knows the tree was truncated.
+/// 递归读取目录树（受 `depth` 默认 3 和 `max_entries` 默认 5000 约束；命中 cap 会截断并 warn）。
 #[tauri::command]
 pub fn read_directory_tree(
     state: State<AppState>,
@@ -194,6 +200,7 @@ pub fn read_directory_tree(
     depth: Option<u32>,
     max_entries: Option<usize>,
 ) -> Result<Vec<FsEntry>, String> {
+    log::debug!("[fs] read_directory_tree: path={}", path);
     let allowed_roots = get_allowed_roots(&state)?;
     let safe = validate_path_any_root(&path, &allowed_roots)?;
     if !safe.is_dir() {
@@ -213,72 +220,122 @@ pub fn read_directory_tree(
     Ok(entries)
 }
 
+/// 读取文本文件内容（支持多 root 读取，与 read_directory_tree 的浏览范围保持一致）。
 #[tauri::command]
 pub fn read_text_file(state: State<AppState>, path: String) -> Result<String, String> {
-    // 支持多 root 读取，与 read_directory_tree 的浏览范围保持一致
+    log::debug!("[fs] read_text_file: path={}", path);
     let roots = get_allowed_roots(&state)?;
     let safe = validate_path_any_root(&path, &roots)?;
-    fs::read_to_string(&safe)
-        .map_err(|e| format!("Failed to read file '{}': {}", safe.display(), e))
+    fs::read_to_string(&safe).map_err(|e| {
+        let err = format!("Failed to read file '{}': {}", safe.display(), e);
+        log::error!("[fs] read_text_file failed: path={} error={}", path, e);
+        err
+    })
 }
 
+/// 写入文本文件（支持多 root 写入，编辑 skill/review 文件时需要；父目录缺失时自动创建）。
 #[tauri::command]
 pub fn write_text_file(
     state: State<AppState>,
     path: String,
     content: String,
 ) -> Result<(), String> {
-    // 支持多 root 写入（编辑 skill/review 文件时需要）
+    log::debug!(
+        "[fs] write_text_file: path={} bytes={}",
+        path,
+        content.len()
+    );
     let roots = get_allowed_roots(&state)?;
     let safe = validate_path_any_root(&path, &roots)?;
     if let Some(parent) = safe.parent() {
         if !parent.exists() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create directory '{}': {}", parent.display(), e))?;
+            fs::create_dir_all(parent).map_err(|e| {
+                let err = format!("Failed to create directory '{}': {}", parent.display(), e);
+                log::error!(
+                    "[fs] write_text_file failed: path={} error=create_dir: {}",
+                    path,
+                    e
+                );
+                err
+            })?;
         }
     }
-    fs::write(&safe, &content)
-        .map_err(|e| format!("Failed to write file '{}': {}", safe.display(), e))
+    fs::write(&safe, &content).map_err(|e| {
+        let err = format!("Failed to write file '{}': {}", safe.display(), e);
+        log::error!("[fs] write_text_file failed: path={} error={}", path, e);
+        err
+    })
 }
 
+/// 递归创建目录（支持多 root，用于在 skills_root/review_root 下创建子目录）。
 #[tauri::command]
 pub fn create_directory(state: State<AppState>, path: String) -> Result<(), String> {
-    // 支持多 root（在 skills_root/review_root 下创建子目录）
+    log::debug!("[fs] create_directory: path={}", path);
     let roots = get_allowed_roots(&state)?;
     let safe = validate_path_any_root(&path, &roots)?;
-    fs::create_dir_all(&safe)
-        .map_err(|e| format!("Failed to create directory '{}': {}", safe.display(), e))
+    fs::create_dir_all(&safe).map_err(|e| {
+        let err = format!("Failed to create directory '{}': {}", safe.display(), e);
+        log::error!("[fs] create_directory failed: path={} error={}", path, e);
+        err
+    })
 }
 
+/// 删除文件或目录（危险操作，记录 warn 日志；拒绝删除工作区根目录以防误操作）。
 #[tauri::command]
 pub fn delete_file(state: State<AppState>, path: String) -> Result<(), String> {
+    log::warn!("[fs] delete_file: path={}", path);
     let roots = get_allowed_roots(&state)?;
     let safe = validate_path_any_root(&path, &roots)?;
+    // 遍历 roots，若 safe 等于任一 root 则拒绝删除（防止删除工作区根目录）
+    for root in &roots {
+        if safe == *root {
+            log::error!(
+                "[fs] delete_file blocked: path={} reason=root directory",
+                path
+            );
+            return Err("禁止删除工作区根目录".to_string());
+        }
+    }
     if safe.is_dir() {
-        fs::remove_dir_all(&safe)
-            .map_err(|e| format!("Failed to delete directory '{}': {}", safe.display(), e))
+        fs::remove_dir_all(&safe).map_err(|e| {
+            let err = format!("Failed to delete directory '{}': {}", safe.display(), e);
+            log::error!("[fs] delete_file failed: path={} error={}", path, e);
+            err
+        })
     } else {
-        fs::remove_file(&safe)
-            .map_err(|e| format!("Failed to delete file '{}': {}", safe.display(), e))
+        fs::remove_file(&safe).map_err(|e| {
+            let err = format!("Failed to delete file '{}': {}", safe.display(), e);
+            log::error!("[fs] delete_file failed: path={} error={}", path, e);
+            err
+        })
     }
 }
 
+/// 重命名/移动文件或目录（跨 root 校验源路径与目标路径合法性）。
 #[tauri::command]
 pub fn rename_file(
     state: State<AppState>,
     old_path: String,
     new_path: String,
 ) -> Result<(), String> {
+    log::debug!("[fs] rename_file: from={} to={}", old_path, new_path);
     let roots = get_allowed_roots(&state)?;
     let safe_old = validate_path_any_root(&old_path, &roots)?;
     let safe_new = validate_path_any_root(&new_path, &roots)?;
     fs::rename(&safe_old, &safe_new).map_err(|e| {
-        format!(
+        let err = format!(
             "Failed to rename '{}' to '{}': {}",
             safe_old.display(),
             safe_new.display(),
             e
-        )
+        );
+        log::error!(
+            "[fs] rename_file failed: from={} to={} error={}",
+            old_path,
+            new_path,
+            e
+        );
+        err
     })
 }
 
@@ -376,7 +433,12 @@ mod tests {
         assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
         let resolved = result.unwrap();
         let canonical_root = root.canonicalize().unwrap();
-        assert!(resolved.starts_with(&canonical_root), "Path {:?} should be under root {:?}", resolved, canonical_root);
+        assert!(
+            resolved.starts_with(&canonical_root),
+            "Path {:?} should be under root {:?}",
+            resolved,
+            canonical_root
+        );
         cleanup_test_dir(&root);
     }
 
@@ -386,8 +448,11 @@ mod tests {
         let result = validate_path("../etc/passwd", &root);
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("Path traversal blocked") || err.contains("Access denied"),
-            "Expected traversal or access denied error, got: {}", err);
+        assert!(
+            err.contains("Path traversal blocked") || err.contains("Access denied"),
+            "Expected traversal or access denied error, got: {}",
+            err
+        );
         cleanup_test_dir(&root);
     }
 
@@ -398,8 +463,11 @@ mod tests {
         let result = validate_path("a/../c/file.txt", &root);
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("Path traversal blocked") || err.contains("Access denied"),
-            "Expected traversal or access denied error, got: {}", err);
+        assert!(
+            err.contains("Path traversal blocked") || err.contains("Access denied"),
+            "Expected traversal or access denied error, got: {}",
+            err
+        );
         cleanup_test_dir(&root);
     }
 
@@ -411,8 +479,11 @@ mod tests {
         let result = validate_path(outside.to_str().unwrap(), &root);
         assert!(result.is_err(), "Expected error for path outside root");
         let err = result.unwrap_err();
-        assert!(err.contains("Access denied") || err.contains("outside"),
-            "Expected access denied error, got: {}", err);
+        assert!(
+            err.contains("Access denied") || err.contains("outside"),
+            "Expected access denied error, got: {}",
+            err
+        );
         cleanup_test_dir(&root);
     }
 
@@ -508,7 +579,11 @@ mod tests {
         fs::write(dir.join("sub/deep.md"), "# Deep").unwrap();
 
         let entries = walk_dir_for_md(&dir, 0).unwrap();
-        assert!(entries.len() >= 2, "Expected at least 2 md files, got {}", entries.len());
+        assert!(
+            entries.len() >= 2,
+            "Expected at least 2 md files, got {}",
+            entries.len()
+        );
         let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
         assert!(paths.iter().any(|p| p.contains("readme.md")));
         assert!(paths.iter().any(|p| p.contains("deep.md")));
@@ -526,7 +601,11 @@ mod tests {
 
         let entries = walk_dir_for_md(&dir, 0).unwrap();
         // depth 0 with recursion: finds files at all depths up to 4
-        assert!(entries.len() >= 2, "Expected at least 2 md files, got {}", entries.len());
+        assert!(
+            entries.len() >= 2,
+            "Expected at least 2 md files, got {}",
+            entries.len()
+        );
         cleanup_test_dir(&dir);
     }
 

@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { getProjects, getPhases, getTaskMains, getTaskSubs } from '@/services/tauri';
+import { getDueSubs } from '@/services/tauri';
 import { useNotify } from '@/hooks/useNotify';
-import type { TaskSub, TaskStatus } from '@/types';
+import type { DueSub, TaskStatus } from '@/types';
+import { STATUS_LABELS } from './constants';
 
 interface TimeViewsProps {
   view: 'today' | 'overdue';
@@ -14,16 +15,8 @@ const STATUS_FILTERS: { id: 'all' | TaskStatus; label: string }[] = [
   { id: 'blocked', label: '阻塞' },
 ];
 
-const STATUS_LABEL: Record<TaskStatus, string> = {
-  todo: '待办',
-  in_progress: '进行中',
-  done: '已完成',
-  blocked: '阻塞',
-  cancelled: '已取消',
-};
-
 export default function TimeViews({ view }: TimeViewsProps) {
-  const [items, setItems] = useState<(TaskSub & { projectTitle?: string })[]>([]);
+  const [items, setItems] = useState<DueSub[]>([]);
   const [statusFilter, setStatusFilter] = useState<'all' | TaskStatus>('all');
   const { notify } = useNotify();
 
@@ -33,43 +26,14 @@ export default function TimeViews({ view }: TimeViewsProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
 
+  // U6: 单次 JOIN 查询替代四层嵌套 Promise.all，消除 N+1
   async function loadData() {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const all: (TaskSub & { projectTitle?: string })[] = [];
-
     try {
-      const projects = await getProjects();
-
-      const projectResults = await Promise.all(
-        projects.map(async (project) => {
-          const phases = await getPhases(project.id);
-          const phaseResults = await Promise.all(
-            phases.map(async (phase) => {
-              const mains = await getTaskMains(phase.id);
-              const mainResults = await Promise.all(
-                mains.map(async (main) => {
-                  const subs = await getTaskSubs(main.id);
-                  return subs
-                    .filter((sub) => sub.status !== 'done' && sub.status !== 'cancelled')
-                    .filter((sub) => {
-                      if (view === 'today') return sub.due_date === todayStr;
-                      if (view === 'overdue') return sub.due_date < todayStr && sub.due_date;
-                      return false;
-                    })
-                    .map((sub) => ({ ...sub, projectTitle: project.title }));
-                }),
-              );
-              return mainResults.flat();
-            }),
-          );
-          return phaseResults.flat();
-        }),
-      );
-
-      all.push(...projectResults.flat());
-    } catch (e) { notify(`加载时间视图失败: ${e}`); }
-
-    setItems(all);
+      const subs = await getDueSubs(view);
+      setItems(subs);
+    } catch (e) {
+      notify(`加载失败: ${e}`);
+    }
   }
 
   const headerTitle = view === 'today' ? '今日待办' : '已逾期任务';
@@ -123,11 +87,11 @@ export default function TimeViews({ view }: TimeViewsProps) {
                 </span>
               </div>
               <span className="time-task-date num">
-                <span className={`time-status-pill ${item.status}`}>{STATUS_LABEL[item.status]}</span>
+                <span className={`time-status-pill ${item.status}`}>{STATUS_LABELS[item.status as TaskStatus]}</span>
                 <span className={`time-task-pill ${view === 'today' ? 'today' : 'late'}`}>
                   {view === 'today' ? '今日' : '逾期'}
                 </span>
-                {item.due_date}
+                {item.dueDate}
               </span>
             </div>
           ))}

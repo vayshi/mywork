@@ -3,8 +3,11 @@ mod agent;
 mod commands;
 mod db;
 mod fs;
+mod logger;
+mod wiki;
 
 use db::AppState;
+use log::LevelFilter;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::Manager;
@@ -12,21 +15,22 @@ use tokio::sync::Notify;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 早期初始化日志器（用 temp_dir），保证启动期间所有日志宏生效。
+    // dev=Debug 全量输出，prod=Info 仅信息级以上。
     let default_level = if cfg!(debug_assertions) {
-        "debug"
+        LevelFilter::Debug
     } else {
-        "info"
+        LevelFilter::Info
     };
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default_level))
-        .format_timestamp_secs()
-        .try_init()
-        .ok();
+    logger::DualLogger::init_early(default_level);
+    log::info!("[boot] personal-os starting (level={})", default_level);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
+            // 切换日志目录到正式位置（app_data_dir/logs）
             let app_dir = match app.path().app_data_dir() {
                 Ok(d) => d,
                 Err(e) => {
@@ -40,23 +44,21 @@ pub fn run() {
             if let Err(e) = std::fs::create_dir_all(&app_dir) {
                 log::error!("Cannot create data dir {}: {}", app_dir.display(), e);
             }
-            let db_path = app_dir.join("personal-os.db");
+            // 切换日志到 app_data_dir/logs/
+            logger::set_log_dir(&app_dir.join("logs"));
 
-            let conn = match rusqlite::Connection::open(&db_path) {
-                Ok(c) => c,
-                Err(e) => {
-                    log::error!(
-                        "Failed to open SQLite database at {}: {}. Using in-memory fallback.",
-                        db_path.display(),
-                        e
-                    );
-                    rusqlite::Connection::open_in_memory()
-                        .expect("in-memory SQLite should never fail")
-                }
-            };
-            if let Err(e) = db::init_database(&conn) {
-                log::error!("Failed to initialize database tables: {}", e);
-            }
+            let db_path = app_dir.join("personal-os.db");
+            log::info!("[boot] db path: {}", db_path.display());
+
+            let conn = rusqlite::Connection::open(&db_path).unwrap_or_else(|e| {
+                panic!(
+                    "无法打开数据库 {}: {}。请检查文件权限和磁盘空间。",
+                    db_path.display(),
+                    e
+                )
+            });
+            db::init_database(&conn).expect("数据库初始化失败，请检查数据库文件是否损坏");
+            log::info!("[boot] database initialized");
 
             let sentinel_on = conn
                 .query_row(
@@ -90,6 +92,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::projects::get_projects,
             commands::projects::create_project,
+            commands::projects::update_project,
             commands::projects::delete_project,
             commands::projects::get_project_progress,
             commands::projects::get_phases,
@@ -118,6 +121,8 @@ pub fn run() {
             commands::projects::get_gantt_data,
             commands::projects::get_task_activity,
             commands::projects::get_due_tasks,
+            commands::projects::get_due_subs,
+            commands::projects::get_completion_trend,
             commands::skills::get_skills,
             commands::skills::upsert_skill,
             commands::skills::scan_skills_directory,
@@ -130,20 +135,32 @@ pub fn run() {
             commands::skills::reorder_skill_categories,
             commands::skills::debug_skills_state,
             commands::bookmarks::get_bookmarks,
+            commands::bookmarks::get_bookmark,
+            commands::bookmarks::get_archived_bookmarks,
+            commands::bookmarks::get_favorite_bookmarks,
             commands::bookmarks::create_bookmark,
             commands::bookmarks::delete_bookmark,
             commands::bookmarks::update_bookmark,
+            commands::bookmarks::update_bookmark_notes,
+            commands::bookmarks::toggle_bookmark_favorite,
+            commands::bookmarks::toggle_bookmark_archived,
+            commands::bookmarks::search_bookmarks,
+            commands::bookmarks::ai_tag_bookmark,
+            commands::bookmarks::ai_summarize_bookmark,
             commands::bookmarks::open_external_url,
             commands::dashboard::get_dashboard_sections,
             commands::dashboard::create_dashboard_section,
             commands::dashboard::update_dashboard_section,
             commands::dashboard::delete_dashboard_section,
+            commands::dashboard::reorder_dashboard_sections,
             commands::dashboard::get_dashboard_cards,
             commands::dashboard::create_dashboard_card,
             commands::dashboard::update_dashboard_card,
             commands::dashboard::delete_dashboard_card,
+            commands::dashboard::reorder_dashboard_cards,
             commands::dashboard::complete_pomodoro,
             commands::dashboard::get_pomodoro_stats,
+            commands::dashboard::get_pomodoro_today,
             commands::dashboard::get_focus_seconds,
             commands::dashboard::get_countdowns,
             commands::dashboard::create_countdown,
@@ -155,10 +172,34 @@ pub fn run() {
             commands::reviews::generate_daily_review,
             commands::system::get_setting,
             commands::system::set_setting,
+            commands::system::get_context,
+            commands::memory::list_learnings,
+            commands::memory::get_learning,
+            commands::memory::create_learning,
+            commands::memory::update_learning,
+            commands::memory::delete_learning,
+            commands::memory::list_decisions,
+            commands::memory::get_decision,
+            commands::memory::create_decision,
+            commands::memory::update_decision,
+            commands::memory::delete_decision,
+            commands::memory::list_strategy_docs,
+            commands::memory::get_strategy_doc,
+            commands::memory::create_strategy_doc,
+            commands::memory::update_strategy_doc,
+            commands::memory::delete_strategy_doc,
+            commands::wiki::wiki_get_index,
+            commands::wiki::wiki_ingest,
+            commands::wiki::wiki_lint,
             commands::search::global_search,
             commands::system::detect_cli_tool,
             commands::system::git_status,
             commands::system::git_commit_push,
+            commands::system::list_ai_providers,
+            commands::system::get_provider_config,
+            commands::system::set_provider_config,
+            commands::system::test_provider_connection,
+            commands::system::get_log_file_path,
             commands::chat::chat_execute,
             commands::concierge::concierge_plan,
             commands::concierge::create_project_from_plan,

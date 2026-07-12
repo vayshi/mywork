@@ -1,4 +1,4 @@
-import { useState, useCallback, createContext, useContext } from 'react';
+import { useState, useCallback, createContext, useContext, useRef, useEffect } from 'react';
 import type { ReactNode } from 'react';
 
 interface Notification {
@@ -17,17 +17,30 @@ const NotifyContext = createContext<NotifyContextType>({
   notifications: [],
 });
 
-let idCounter = 0;
-
 export function NotifyProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  // 通知 ID 计数器迁移为实例级 ref，避免模块级可变状态在多实例/HMR 下冲突
+  const idCounterRef = useRef(0);
+  // setTimeout 定时器集合，用于卸载时清理，避免卸载后仍执行 setState
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
   const notify = useCallback((message: string, type: Notification['type'] = 'info') => {
-    const id = `n-${++idCounter}`;
+    idCounterRef.current += 1;
+    const id = `n-${idCounterRef.current}`;
     setNotifications((prev) => [...prev, { id, message, type }]);
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       setNotifications((prev) => prev.filter((n) => n.id !== id));
+      timersRef.current.delete(timer);
     }, 4000);
+    timersRef.current.add(timer);
+  }, []);
+
+  // 卸载时清理所有未触发的定时器，避免组件卸载后仍执行 setState
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach(clearTimeout);
+      timersRef.current.clear();
+    };
   }, []);
 
   return (

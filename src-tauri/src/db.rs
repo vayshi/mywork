@@ -38,14 +38,13 @@ impl AppState {
 
 /// 同步读取 settings 表单项（供非命令上下文复用，如 fs 路径校验、chat 工作区定位）。
 pub fn get_setting_sync(conn: &Connection, key: &str) -> Result<String, rusqlite::Error> {
-    conn.query_row(
-        "SELECT value FROM settings WHERE key = ?1",
-        [key],
-        |r| r.get::<_, String>(0),
-    )
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+        r.get::<_, String>(0)
+    })
 }
 
 pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
+    log::info!("[db] init_database: starting schema setup");
     conn.execute_batch(
         "PRAGMA foreign_keys = ON;
         PRAGMA journal_mode = WAL;
@@ -273,23 +272,61 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
         CREATE INDEX IF NOT EXISTS idx_decisions_status ON decisions(status);
         CREATE INDEX IF NOT EXISTS idx_strategy_docs_category ON strategy_docs(category);
         ",
-    )?;
+    )
+    .map_err(|e| {
+        log::error!("[db] init_database failed: error=execute_batch base schema: {}", e);
+        e
+    })?;
+    log::info!("[db] schema: base tables created");
 
     // ── 容错迁移：为已存在的 skills 表补充新字段（CREATE TABLE IF NOT EXISTS 不会更新旧表结构）──
-    ensure_skills_schema(conn)?;
+    log::info!("[db] schema: running migration ensure_skills_schema");
+    ensure_skills_schema(conn).map_err(|e| {
+        log::error!(
+            "[db] init_database failed: error=ensure_skills_schema: {}",
+            e
+        );
+        e
+    })?;
     // ── 容错迁移：为已存在的 projects 任务表补充 v1.2 新字段 ──
-    ensure_projects_schema(conn)?;
+    log::info!("[db] schema: running migration ensure_projects_schema");
+    ensure_projects_schema(conn).map_err(|e| {
+        log::error!(
+            "[db] init_database failed: error=ensure_projects_schema: {}",
+            e
+        );
+        e
+    })?;
     // ── 工作台「项目工作区」固定分区 + 项目节点卡片字段容错迁移 ──
-    ensure_dashboard_schema(conn)?;
+    log::info!("[db] schema: running migration ensure_dashboard_schema");
+    ensure_dashboard_schema(conn).map_err(|e| {
+        log::error!(
+            "[db] init_database failed: error=ensure_dashboard_schema: {}",
+            e
+        );
+        e
+    })?;
     // ── P1-3 记忆库三表容错迁移 ──
-    ensure_memory_schema(conn)?;
+    log::info!("[db] schema: running migration ensure_memory_schema");
+    ensure_memory_schema(conn).map_err(|e| {
+        log::error!(
+            "[db] init_database failed: error=ensure_memory_schema: {}",
+            e
+        );
+        e
+    })?;
 
     // 确保「未分类」内置泳道存在
     conn.execute(
         "INSERT OR IGNORE INTO skill_categories (id, name, color, sort_order) VALUES ('_uncategorized', '未分类', '', 9999)",
         [],
-    )?;
+    )
+    .map_err(|e| {
+        log::error!("[db] init_database failed: error=insert uncategorized: {}", e);
+        e
+    })?;
 
+    log::info!("[db] init_database: schema setup complete");
     Ok(())
 }
 
@@ -304,10 +341,16 @@ pub fn ensure_skills_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     }
     drop(cols);
     if !col_names.iter().any(|c| c == "category") {
-        conn.execute("ALTER TABLE skills ADD COLUMN category TEXT DEFAULT '_uncategorized'", [])?;
+        conn.execute(
+            "ALTER TABLE skills ADD COLUMN category TEXT DEFAULT '_uncategorized'",
+            [],
+        )?;
     }
     if !col_names.iter().any(|c| c == "sort_order") {
-        conn.execute("ALTER TABLE skills ADD COLUMN sort_order INTEGER DEFAULT 0", [])?;
+        conn.execute(
+            "ALTER TABLE skills ADD COLUMN sort_order INTEGER DEFAULT 0",
+            [],
+        )?;
     }
     Ok(())
 }
@@ -316,17 +359,6 @@ pub fn ensure_skills_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
 /// 同时对旧数据做一次性迁移：task_subs.completed → status。
 /// CREATE TABLE IF NOT EXISTS 不会更新已存在旧表，故需显式 ALTER + 数据回填。
 pub fn ensure_projects_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
-    // 确保 task_relations 表存在（自包含迁移，不依赖主建表批处理）
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS task_relations (
-            id TEXT PRIMARY KEY,
-            from_id TEXT NOT NULL REFERENCES task_subs(id) ON DELETE CASCADE,
-            to_id TEXT NOT NULL REFERENCES task_subs(id) ON DELETE CASCADE,
-            relation_type TEXT NOT NULL,
-            UNIQUE(from_id, to_id, relation_type)
-        );",
-    )?;
-
     // task_phases: target_date / phase_type
     add_column_if_missing(conn, "task_phases", "target_date", "TEXT DEFAULT ''")?;
     add_column_if_missing(conn, "task_phases", "phase_type", "TEXT DEFAULT 'phase'")?;
@@ -338,6 +370,28 @@ pub fn ensure_projects_schema(conn: &Connection) -> Result<(), rusqlite::Error> 
     add_column_if_missing(conn, "task_subs", "status", "TEXT DEFAULT 'todo'")?;
     add_column_if_missing(conn, "task_subs", "priority", "TEXT DEFAULT 'normal'")?;
     add_column_if_missing(conn, "task_subs", "tags", "TEXT DEFAULT '[]'")?;
+
+    // bookmarks: 扩展字段（描述 / 标签 / 笔记 / AI 摘要 / 收藏 / 归档 / 时间戳）
+    // 参考 linkding / Karakeep 数据模型，使书签可被应用内 AI 通过 kb_fts 检索
+    // 注意：SQLite 不允许 ALTER TABLE ADD COLUMN 使用非恒量 DEFAULT（如 datetime('now')），
+    // 故 created_at/updated_at 用常量 DEFAULT ''，再 UPDATE 回填已有数据的时间戳。
+    add_column_if_missing(conn, "bookmarks", "description", "TEXT DEFAULT ''")?;
+    add_column_if_missing(conn, "bookmarks", "tags", "TEXT DEFAULT '[]'")?;
+    add_column_if_missing(conn, "bookmarks", "notes", "TEXT DEFAULT ''")?;
+    add_column_if_missing(conn, "bookmarks", "ai_summary", "TEXT DEFAULT ''")?;
+    add_column_if_missing(conn, "bookmarks", "favorite", "INTEGER DEFAULT 0")?;
+    add_column_if_missing(conn, "bookmarks", "archived", "INTEGER DEFAULT 0")?;
+    add_column_if_missing(conn, "bookmarks", "created_at", "TEXT DEFAULT ''")?;
+    add_column_if_missing(conn, "bookmarks", "updated_at", "TEXT DEFAULT ''")?;
+    // 回填已有书签的时间戳（空值补当前时间）
+    conn.execute(
+        "UPDATE bookmarks SET created_at = datetime('now') WHERE created_at = '' OR created_at IS NULL",
+        [],
+    )?;
+    conn.execute(
+        "UPDATE bookmarks SET updated_at = datetime('now') WHERE updated_at = '' OR updated_at IS NULL",
+        [],
+    )?;
 
     // task_activity_log: 子任务关键字段变更时间线（P1-4）
     conn.execute_batch(
@@ -371,47 +425,19 @@ pub fn ensure_projects_schema(conn: &Connection) -> Result<(), rusqlite::Error> 
 /// 供「项目工作区」固定分区 + 「项目节点」绑定卡片使用。
 pub fn ensure_dashboard_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     add_column_if_missing(conn, "dashboard_sections", "is_fixed", "INTEGER DEFAULT 0")?;
-    add_column_if_missing(conn, "dashboard_cards", "source_project_id", "TEXT DEFAULT ''")?;
+    add_column_if_missing(
+        conn,
+        "dashboard_cards",
+        "source_project_id",
+        "TEXT DEFAULT ''",
+    )?;
     Ok(())
 }
 
-/// P1-3 记忆库 schema 容错迁移：确保 learnings/decisions/strategy_docs 三张表存在。
-/// CREATE TABLE IF NOT EXISTS 在 init_database 已声明，此处独立兜底（防止 init 静默失败）。
-pub fn ensure_memory_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS learnings (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            content TEXT DEFAULT '',
-            source_file TEXT DEFAULT '',
-            tags TEXT DEFAULT '[]',
-            created_at TEXT DEFAULT (datetime('now')),
-            updated_at TEXT DEFAULT (datetime('now'))
-        );
-        CREATE TABLE IF NOT EXISTS decisions (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            rationale TEXT DEFAULT '',
-            alternatives TEXT DEFAULT '[]',
-            source_file TEXT DEFAULT '',
-            status TEXT DEFAULT 'active',
-            created_at TEXT DEFAULT (datetime('now')),
-            updated_at TEXT DEFAULT (datetime('now'))
-        );
-        CREATE TABLE IF NOT EXISTS strategy_docs (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            content TEXT DEFAULT '',
-            category TEXT DEFAULT '_uncategorized',
-            source_file TEXT DEFAULT '',
-            created_at TEXT DEFAULT (datetime('now')),
-            updated_at TEXT DEFAULT (datetime('now'))
-        );
-        CREATE INDEX IF NOT EXISTS idx_learnings_created ON learnings(created_at);
-        CREATE INDEX IF NOT EXISTS idx_decisions_status ON decisions(status);
-        CREATE INDEX IF NOT EXISTS idx_strategy_docs_category ON strategy_docs(category);
-        ",
-    )?;
+/// P1-3 记忆库 schema 容错迁移占位。
+/// learnings/decisions/strategy_docs 三表及其索引已在 init_database 中创建，
+/// 此处不再重复 CREATE TABLE（冗余 IO）；保留函数以便后续追加 ALTER TABLE 迁移。
+pub fn ensure_memory_schema(_conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
@@ -434,7 +460,10 @@ fn add_column_if_missing(
     }
     drop(stmt);
     if !has {
-        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"), [])?;
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+            [],
+        )?;
     }
     Ok(())
 }
@@ -605,12 +634,17 @@ mod tests {
             "CREATE TABLE projects (id TEXT PRIMARY KEY, title TEXT NOT NULL);
              CREATE TABLE task_phases (id TEXT PRIMARY KEY, project_id TEXT, title TEXT NOT NULL, sort_order INTEGER DEFAULT 0);
              CREATE TABLE task_mains (id TEXT PRIMARY KEY, phase_id TEXT, title TEXT NOT NULL, status TEXT DEFAULT 'pending', sort_order INTEGER DEFAULT 0);
-             CREATE TABLE task_subs (id TEXT PRIMARY KEY, main_id TEXT, title TEXT NOT NULL, completed INTEGER DEFAULT 0, sort_order INTEGER DEFAULT 0);",
+             CREATE TABLE task_subs (id TEXT PRIMARY KEY, main_id TEXT, title TEXT NOT NULL, completed INTEGER DEFAULT 0, sort_order INTEGER DEFAULT 0);
+             CREATE TABLE bookmarks (id TEXT PRIMARY KEY, category TEXT DEFAULT '', title TEXT NOT NULL, url TEXT NOT NULL, sort_order INTEGER DEFAULT 0);",
         )
         .unwrap();
 
         // 旧数据
-        conn.execute("INSERT INTO projects (id, title) VALUES ('p1', 'Project')", []).unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, title) VALUES ('p1', 'Project')",
+            [],
+        )
+        .unwrap();
         conn.execute("INSERT INTO task_phases (id, project_id, title, sort_order) VALUES ('ph1', 'p1', 'Phase 1', 0)", []).unwrap();
         conn.execute("INSERT INTO task_mains (id, phase_id, title, status) VALUES ('m1', 'ph1', 'Main', 'pending')", []).unwrap();
         conn.execute("INSERT INTO task_subs (id, main_id, title, completed) VALUES ('s1', 'm1', 'Done sub', 1)", []).unwrap();
@@ -634,23 +668,17 @@ mod tests {
         assert!(cols("task_phases").iter().any(|c| c == "target_date"));
         assert!(cols("task_phases").iter().any(|c| c == "phase_type"));
 
-        // 验证 task_relations 表已创建
-        let has_rel: i32 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='task_relations'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(has_rel, 1);
-
         // 验证旧数据迁移：completed=1 → status='done'
         let s1_status: String = conn
-            .query_row("SELECT status FROM task_subs WHERE id='s1'", [], |row| row.get(0))
+            .query_row("SELECT status FROM task_subs WHERE id='s1'", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(s1_status, "done");
         let s2_status: String = conn
-            .query_row("SELECT status FROM task_subs WHERE id='s2'", [], |row| row.get(0))
+            .query_row("SELECT status FROM task_subs WHERE id='s2'", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(s2_status, "todo");
     }

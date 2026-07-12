@@ -8,23 +8,7 @@ import {
 } from '@/services/tauri';
 import { useAsyncData } from '@/hooks/useAsyncData';
 import { useNotify } from '@/hooks/useNotify';
-
-/** Whole days between today (local) and a YYYY-MM-DD string. */
-function daysUntil(target: string): number {
-  if (!target) return Number.POSITIVE_INFINITY;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const t = new Date(target.slice(0, 10));
-  if (Number.isNaN(t.getTime())) return Number.POSITIVE_INFINITY;
-  return Math.round((t.getTime() - today.getTime()) / 86_400_000);
-}
-
-/** Class modifier based on the days remaining. */
-function urgencyClass(days: number): string {
-  if (days < 0) return 'expired';
-  if (days <= 3) return 'urgent';
-  return '';
-}
+import { daysUntil, dueUrgencyClass } from '@/utils/date';
 
 /**
  * Countdown widget — lists upcoming deadlines.
@@ -94,7 +78,7 @@ export default function Countdown() {
         <div className="countdown-list">
           {items.map((c) => {
             const days = daysUntil(c.target_date);
-            const cls = urgencyClass(days);
+            const cls = dueUrgencyClass(c.target_date);
             return (
               <div key={c.id} className={`countdown-item ${cls}`}>
                 <div className="countdown-info">

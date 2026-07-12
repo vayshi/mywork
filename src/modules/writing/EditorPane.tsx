@@ -1,139 +1,31 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { readTextFile, writeTextFile } from '@/services/tauri';
-import { EditorView, basicSetup } from 'codemirror';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { EditorState } from '@codemirror/state';
-import { keymap } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { useNotify } from '@/hooks/useNotify';
+// 复用 useCodeMirror Hook，消除编辑器初始化/销毁/扩展配置的重复逻辑
+import { useCodeMirror } from '@/hooks/useCodeMirror';
+import { logger } from '../../utils/logger';
 
 interface EditorPaneProps {
   filePath: string | null;
   fileName: string;
 }
 
-/// Custom theme matching our CSS variables
-const personalOsTheme = EditorView.theme(
-  {
-    '&': {
-      backgroundColor: 'transparent',
-      color: 'var(--fg)',
-      height: '100%',
-    },
-    '.cm-scroller': {
-      fontFamily: `'SF Mono', 'JetBrains Mono', ui-monospace, monospace`,
-      fontSize: '14px',
-      lineHeight: '1.6',
-    },
-    '.cm-content': {
-      padding: '24px 32px',
-    },
-    '.cm-gutters': {
-      display: 'none',
-    },
-    '.cm-activeLine': {
-      backgroundColor: 'color-mix(in oklch, var(--fg) 4%, transparent)',
-    },
-    '.cm-selectionBackground, .cm-focused .cm-selectionBackground': {
-      backgroundColor: 'var(--accent-soft) !important',
-    },
-    '&.cm-focused .cm-cursor': {
-      borderLeftColor: 'var(--accent)',
-    },
-  },
-  { dark: false },
-);
-
 export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
-  const editorRef = useRef<HTMLDivElement>(null);
-  const viewRef = useRef<EditorView | null>(null);
-  const [, setContent] = useState('');
   const [isDirty, setIsDirty] = useState(false);
   const [wordCount, setWordCount] = useState(0);
   const [showPreview, setShowPreview] = useState(false);
   const [previewHtml, setPreviewHtml] = useState('');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [justSaved, setJustSaved] = useState(false);
   const { notify } = useNotify();
 
-  // Load file → initialize CodeMirror in one data flow
+  // 保持最新 filePath 与内容，供异步保存回调读取
   const filePathRef = useRef(filePath);
   const fileContentRef = useRef('');
   filePathRef.current = filePath;
 
-  useEffect(() => {
-    if (!filePath || !editorRef.current) return;
-
-    // Cancel any pending save from the previous file
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
-
-    let cancelled = false;
-
-    async function init() {
-      // 1. Load file content
-      let text = '';
-      try {
-        text = await readTextFile(filePath!);
-      } catch {
-        notify('文件加载失败');
-        text = '// Error loading file';
-      }
-      if (cancelled) return;
-
-      fileContentRef.current = text;
-      setContent(text);
-      updateWordCount(text);
-
-      // 2. Destroy previous editor
-      if (viewRef.current) viewRef.current.destroy();
-
-      // 3. Create new CodeMirror view
-      const updateListener = EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
-          const newContent = update.state.doc.toString();
-          fileContentRef.current = newContent;
-          setContent(newContent);
-          setIsDirty(true);
-          updateWordCount(newContent);
-
-          if (saveTimer.current) clearTimeout(saveTimer.current);
-          saveTimer.current = setTimeout(() => {
-            const pathToFile = filePathRef.current;
-            if (!pathToFile || cancelled) return;
-            writeTextFile(pathToFile, fileContentRef.current).catch(() => notify('自动保存失败'));
-            setIsDirty(false);
-          }, 1500);
-        }
-      });
-
-      const state = EditorState.create({
-        doc: text,
-        extensions: [
-          basicSetup,
-          markdown({ base: markdownLanguage }),
-          keymap.of([...defaultKeymap, ...historyKeymap]),
-          personalOsTheme,
-          updateListener,
-          history(),
-          EditorView.lineWrapping,
-        ],
-      });
-
-      const view = new EditorView({ state, parent: editorRef.current! });
-      viewRef.current = view;
-      setIsDirty(false);
-    }
-
-    init();
-
-    return () => {
-      cancelled = true;
-      if (saveTimer.current) clearTimeout(saveTimer.current);
-    };
-  }, [filePath]);
-
+  /** 统计字数（剔除 Markdown 语法符号） */
   function updateWordCount(text: string) {
     const words = text
       .replace(/[#*_`>\[\]()\-|]/g, ' ')
@@ -142,26 +34,72 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
     setWordCount(words);
   }
 
-  // ── Toolbar actions ──
-  function insertMarkdown(before: string, after = '') {
-    const view = viewRef.current;
-    if (!view) return;
-    const { from, to } = view.state.selection.main;
-    const selected = view.state.sliceDoc(from, to);
-    view.dispatch({
-      changes: {
-        from,
-        to,
-        insert: `${before}${selected}${after}`,
-      },
-      selection: { anchor: from + before.length },
-    });
-    view.focus();
-  }
+  // 内容变更回调：更新脏标记/字数 + 防抖自动保存（由 useCodeMirror 在 docChanged 时调用）
+  const handleContentChange = useCallback((content: string) => {
+    fileContentRef.current = content;
+    setIsDirty(true);
+    updateWordCount(content);
+    // 防抖自动保存
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => {
+      const path = filePathRef.current;
+      if (!path) return;
+      writeTextFile(path, content)
+        .then(() => {
+          setIsDirty(false);
+          setJustSaved(true);
+          if (savedTimer.current) clearTimeout(savedTimer.current);
+          savedTimer.current = setTimeout(() => setJustSaved(false), 2500);
+        })
+        .catch((e) => { logger.error('[writing] autoSave failed:', e); notify('自动保存失败'); });
+    }, 1500);
+  }, [notify]);
 
-  function handleBold() { insertMarkdown('**', '**'); }
-  function handleItalic() { insertMarkdown('*', '*'); }
-  function handleHeading() { insertMarkdown('## '); }
+  // 复用 useCodeMirror：加载文件、初始化编辑器、销毁旧实例、内容变更回调
+  const { editorRef, viewRef, insertMd } = useCodeMirror(filePath, handleContentChange);
+
+  // 文件切换时：取消 pending save、重置脏标记、读取初始内容更新字数
+  useEffect(() => {
+    if (!filePath) return;
+    // 取消上一个文件的 pending save 和 saved 指示器定时器
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    if (savedTimer.current) {
+      clearTimeout(savedTimer.current);
+      savedTimer.current = null;
+    }
+    setIsDirty(false);
+    let cancelled = false;
+    readTextFile(filePath)
+      .then((text) => {
+        if (cancelled) return;
+        fileContentRef.current = text;
+        updateWordCount(text);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        logger.error('[writing] loadFile failed:', e);
+        notify('文件加载失败');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [filePath, notify]);
+
+  // 卸载时清理定时器，避免 setState on unmounted
+  useEffect(() => {
+    return () => {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      if (savedTimer.current) clearTimeout(savedTimer.current);
+    };
+  }, []);
+
+  // ── Toolbar actions ──
+  function handleBold() { insertMd('**', '**'); }
+  function handleItalic() { insertMd('*', '*'); }
+  function handleHeading() { insertMd('## '); }
   function handleLink() {
     const view = viewRef.current;
     if (!view) return;
@@ -187,24 +125,98 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
     setShowPreview(!showPreview);
   }
 
+  /** 将 Markdown 转为 HTML，先对全文做 HTML 实体转义防止 XSS，链接 URL 仅允许安全协议。
+   *  逐行处理块级元素（标题/列表/引用/代码块/分割线），剩余非空行包裹 <p>。 */
   function simpleMarkdownToHtml(md: string): string {
     const escapeHtml = (s: string) =>
-      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    return md
-      .replace(/^### (.+)$/gm, '<h3>$1</h3>')
-      .replace(/^## (.+)$/gm, '<h2>$1</h2>')
-      .replace(/^# (.+)$/gm, '<h1>$1</h1>')
-      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-      .replace(/\*(.+?)\*/g, '<em>$1</em>')
-      .replace(/`(.+?)`/g, (_m, p1) => `<code>${escapeHtml(p1)}</code>`)
-      .replace(/\[(.+?)\]\((.+?)\)/g, '<a href="$2">$1</a>')
-      .replace(/^- (.+)$/gm, '<li>$1</li>')
-      .replace(/^(\d+)\. (.+)$/gm, '<li>$2</li>')
-      .replace(/(<li>.*<\/li>\n?)+/g, (m) => `<ul>${m}</ul>`)
-      .replace(/^---$/gm, '<hr>')
-      .replace(/\n\n/g, '</p><p>')
-      .replace(/^(?!<[hluao])/gm, '<p>$&')
-      + '';
+      s.replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    /** 校验 URL 协议，只允许 http/https/mailto 及相对路径 */
+    const isSafeUrl = (url: string): boolean => {
+      const trimmed = url.trim().toLowerCase();
+      if (trimmed.startsWith('http:') || trimmed.startsWith('https:') || trimmed.startsWith('mailto:')) return true;
+      return !trimmed.includes(':') || trimmed.startsWith('#');
+    };
+
+    const escaped = escapeHtml(md);
+    const lines = escaped.split('\n');
+    const out: string[] = [];
+    let inUl = false;
+    let inCode = false;
+    let codeBuf: string[] = [];
+
+    /** 关闭当前无序列表（如果开着） */
+    const closeUl = () => {
+      if (inUl) { out.push('</ul>'); inUl = false; }
+    };
+
+    for (const raw of lines) {
+      const line = raw.replace(/\r$/, '');
+
+      // 代码块围栏
+      if (line.startsWith('```')) {
+        if (inCode) {
+          out.push(`<pre><code>${codeBuf.join('\n')}</code></pre>`);
+          codeBuf = [];
+          inCode = false;
+        } else {
+          closeUl();
+          inCode = true;
+        }
+        continue;
+      }
+      if (inCode) { codeBuf.push(line); continue; }
+
+      // 分割线
+      if (/^---+$/.test(line.trim())) { closeUl(); out.push('<hr>'); continue; }
+
+      // 标题
+      const h = line.match(/^(#{1,6})\s+(.*)$/);
+      if (h) {
+        closeUl();
+        const level = h[1].length;
+        out.push(`<h${level}>${h[2]}</h${level}>`);
+        continue;
+      }
+
+      // 引用
+      if (line.startsWith('&gt; ')) { closeUl(); out.push(`<blockquote><p>${line.slice(5)}</p></blockquote>`); continue; }
+
+      // 无序列表
+      if (/^\s*[-*+]\s+/.test(line)) {
+        if (!inUl) { out.push('<ul>'); inUl = true; }
+        out.push(`<li>${line.replace(/^\s*[-*+]\s+/, '')}</li>`);
+        continue;
+      }
+      closeUl();
+
+      // 空行跳过（段落间距由 CSS 控制）
+      if (line.trim() === '') continue;
+
+      // 普通段落
+      let processed = line;
+      // 粗体
+      processed = processed.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      // 斜体
+      processed = processed.replace(/\*(.+?)\*/g, '<em>$1</em>');
+      // 行内代码
+      processed = processed.replace(/`(.+?)`/g, '<code>$1</code>');
+      // 链接 URL 校验
+      processed = processed.replace(/\[(.+?)\]\((.+?)\)/g, (_m, p1, p2) =>
+        isSafeUrl(p2) ? `<a href="${p2}">${p1}</a>` : `<a href="#" rel="noopener">${p1}</a>`,
+      );
+      out.push(`<p>${processed}</p>`);
+    }
+
+    closeUl();
+    if (inCode && codeBuf.length > 0) {
+      out.push(`<pre><code>${codeBuf.join('\n')}</code></pre>`);
+    }
+    return out.join('\n');
   }
 
   if (!filePath) {
@@ -236,7 +248,13 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
         </button>
         <span className="editor-file-name">{fileName}</span>
         <div style={{ flex: 1 }} />
-        {isDirty && <span className="editor-status unsaved">未保存</span>}
+        {isDirty ? (
+          <span className="editor-status unsaved">未保存</span>
+        ) : justSaved ? (
+          <span className="editor-status saved">✓ 已保存</span>
+        ) : (
+          <span className="editor-status">已自动保存</span>
+        )}
         <span className="editor-status">字数: {wordCount}</span>
       </div>
 

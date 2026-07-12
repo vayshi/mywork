@@ -12,6 +12,7 @@ import WeekCalendar from './widgets/WeekCalendar';
 import Pomodoro from './widgets/Pomodoro';
 import Countdown from './widgets/Countdown';
 import SentinelBar from './SentinelBar';
+import { logger } from '../../utils/logger';
 import './dashboard.css';
 
 /** Section type options offered in the "add section" form. */
@@ -46,6 +47,7 @@ export default function DashboardModule() {
       setData((prev) => [...prev, created]);
       setNewTitle('');
     } catch (e) {
+      logger.error('[dashboard] addSection failed:', e);
       notify(`添加分区失败: ${e}`);
     }
   };

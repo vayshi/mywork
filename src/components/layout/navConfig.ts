@@ -8,7 +8,7 @@ interface NavItemData {
 const navItems: NavItemData[] = [
   { id: 'dashboard',  label: '0. 工作台' },
   { id: 'projects',   label: '1. 项目计划' },
-  { id: 'concierge',  label: '2. Concierge' },
+  { id: 'memory',     label: '2. 记忆库' },
   { id: 'skills',     label: '3. Skill 管理' },
   { id: 'writing',    label: '4. 写作室' },
   { id: 'online-docs',label: '5. 在线文档' },

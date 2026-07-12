@@ -117,11 +117,17 @@
 }
 
 .review-tree-empty {
-  padding: 24px;
+  padding: 28px 20px;
   text-align: center;
   color: var(--muted);
-  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
 }
+.review-empty-emoji { font-size: 26px; opacity: 0.8; }
+.review-empty-title { font-size: 13px; font-weight: 600; color: var(--fg); margin: 2px 0 0; }
+.review-empty-hint { font-size: 12px; line-height: 1.5; margin: 0; }
 
 /* ── Editor ───────────────────────────────────────────── */
 .review-editor {
@@ -144,6 +150,42 @@
   font-size: 12px;
   color: var(--accent);
   font-weight: 500;
+}
+
+/* ── Save Status Indicator (human-centered feedback) ── */
+.save-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 20px;
+  white-space: nowrap;
+  transition: color var(--duration-fast) ease, background var(--duration-fast) ease;
+}
+.save-status.idle {
+  color: var(--muted);
+  background: var(--fg-soft);
+}
+.save-status.saving {
+  color: color-mix(in oklch, var(--info) 70%, black);
+  background: var(--info-soft);
+}
+.save-status.saved {
+  color: color-mix(in oklch, var(--success) 65%, black);
+  background: var(--success-soft);
+}
+.save-spinner {
+  width: 11px;
+  height: 11px;
+  border: 2px solid color-mix(in oklch, var(--info) 30%, transparent);
+  border-top-color: var(--info);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 
 .review-cm-container {

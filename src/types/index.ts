@@ -1,6 +1,6 @@
 // ── Module & View Types ────────────────────────────────
 
-export type ModuleId = 'dashboard' | 'projects' | 'skills' | 'writing' | 'online-docs' | 'review' | 'settings' | 'concierge';
+export type ModuleId = 'dashboard' | 'projects' | 'skills' | 'writing' | 'online-docs' | 'review' | 'settings' | 'memory';
 
 // ── Project Types ──────────────────────────────────────
 
@@ -100,6 +100,14 @@ export interface Bookmark {
   title: string;
   url: string;
   sort_order: number;
+  description: string;
+  tags: string; // JSON 数组字符串
+  notes: string;
+  ai_summary: string;
+  favorite: number;
+  archived: number;
+  created_at: string;
+  updated_at: string;
 }
 
 // ── Filesystem Types ───────────────────────────────────
@@ -209,6 +217,22 @@ export interface DueTask {
   project_name: string;
 }
 
+/** 时间视图用的子任务（含项目标题），替代前端 N+1 链式查询（U6）。 */
+export interface DueSub {
+  id: string;
+  mainId: string;
+  title: string;
+  assignee?: string;
+  startDate?: string;
+  dueDate?: string;
+  completed: boolean;
+  status: string;
+  priority?: string;
+  tags?: string;
+  sortOrder?: number;
+  projectTitle: string;
+}
+
 // ── Agent / Sentinel (P0 AI 原生地基) ──
 
 /** 双轨健康度：本地规则气压表等级。 */
@@ -304,7 +328,7 @@ export interface PlanSelection {
 
 // ── Knowledge Base Search (P1-4 FTS5) ──
 
-export type KbSourceType = 'project' | 'task' | 'note' | 'skill';
+export type KbSourceType = 'project' | 'task' | 'note' | 'skill' | 'bookmark' | 'learning' | 'decision' | 'strategy';
 
 export interface KbHit {
   source_type: KbSourceType;
@@ -312,4 +336,78 @@ export interface KbHit {
   title: string;
   snippet: string;
   project_id: string | null;
+}
+
+// ── Memory Library (learnings / decisions / strategy_docs) ──
+
+/** 学习记录条目。tags 为 JSON 数组字符串。 */
+export interface Learning {
+  id: string;
+  title: string;
+  content: string;
+  source_file: string;
+  tags: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 决策记录条目。alternatives 为 JSON 数组字符串，status 为 active|superseded|archived。 */
+export interface Decision {
+  id: string;
+  title: string;
+  rationale: string;
+  alternatives: string;
+  source_file: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 战略文档条目。 */
+export interface StrategyDoc {
+  id: string;
+  title: string;
+  content: string;
+  category: string;
+  source_file: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// ── LLM Wiki (P? 知识编译引擎) ──
+
+/** Wiki 单页信息（目录树节点）。 */
+export interface WikiPageInfo {
+  title: string;
+  relative_path: string;
+  absolute_path: string;
+  is_dir: boolean;
+  children: WikiPageInfo[];
+}
+
+/** Wiki 索引：目录树 + index.md + hot.md + 统计。 */
+export interface WikiIndex {
+  wiki_root: string;
+  index_content: string;
+  hot_content: string;
+  tree: WikiPageInfo[];
+  total_pages: number;
+}
+
+/** Ingest 操作结果。 */
+export interface IngestResult {
+  source_path: string;
+  created_pages: string[];
+  extracted_entities: string[];
+  extracted_concepts: string[];
+  links_added: number;
+  summary: string;
+}
+
+/** Wiki 健康检查结果。 */
+export interface LintResult {
+  dead_links: { page: string; target: string }[];
+  orphan_pages: string[];
+  missing_tags: string[];
+  empty_pages: string[];
 }

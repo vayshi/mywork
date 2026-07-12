@@ -1,80 +1,76 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { getSetting, readDirectoryTree, readTextFile, writeTextFile } from '@/services/tauri';
+import { getSetting, readDirectoryTree, writeTextFile } from '@/services/tauri';
 import { generateDailyReview } from '@/services/tauri';
 import type { FsEntry } from '@/types';
-import { EditorView, basicSetup } from 'codemirror';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { EditorState } from '@codemirror/state';
-import { keymap } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { useCodeMirror } from '@/hooks/useCodeMirror';
 import { useNotify } from '@/hooks/useNotify';
 import './review.css';
 
-const reviewTheme = EditorView.theme({
-  '&': { backgroundColor: 'transparent', color: 'var(--fg)', height: '100%' },
-  '.cm-scroller': { fontFamily: "'SF Mono', 'JetBrains Mono', ui-monospace, monospace", fontSize: '14px', lineHeight: '1.6' },
-  '.cm-content': { padding: '24px 32px' },
-  '.cm-gutters': { display: 'none' },
-  '.cm-activeLine': { backgroundColor: 'color-mix(in oklch, var(--fg) 4%, transparent)' },
-  '.cm-selectionBackground, .cm-focused .cm-selectionBackground': { backgroundColor: 'var(--accent-soft) !important' },
-  '&.cm-focused .cm-cursor': { borderLeftColor: 'var(--accent)' },
-});
+/** 自动保存状态指示器：给写作一个「是否被记住」的确定感。 */
+function SaveStatus({ state }: { state: 'idle' | 'saving' | 'saved' }) {
+  if (state === 'saving') {
+    return (
+      <span className="save-status saving">
+        <span className="save-spinner" aria-hidden="true" />
+        保存中…
+      </span>
+    );
+  }
+  if (state === 'saved') {
+    return <span className="save-status saved">✓ 已保存</span>;
+  }
+  return <span className="save-status idle">自动保存开启</span>;
+}
 
 export default function ReviewModule() {
   const [reviewRoot, setReviewRoot] = useState('');
   const [tree, setTree] = useState<FsEntry[]>([]);
   const [activeFile, setActiveFile] = useState<string | null>(null);
-  const editorContainerRef = useRef<HTMLDivElement>(null);
-  const viewRef = useRef<EditorView | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { notify } = useNotify();
 
   useEffect(() => {
     initWorkspace();
   }, []);
 
-  useEffect(() => {
-    if (!editorContainerRef.current || !activeFile) return;
-
-    let cancelled = false;
-    if (viewRef.current) viewRef.current.destroy();
-
-    async function init() {
-      let text = '';
-      try {
-        text = await readTextFile(activeFile!);
-      } catch { text = ''; }
-      if (cancelled) return;
-
-      const updateListener = EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
-          const newContent = update.state.doc.toString();
-          debounceSave(newContent);
+  /** 内容变更时触发防抖保存：1.5s 内无新输入则写入文件 */
+  const handleContentChange = useCallback(
+    (content: string) => {
+      setSaveState('saving');
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(async () => {
+        if (!activeFile) {
+          setSaveState('idle');
+          return;
         }
-      });
+        try {
+          await writeTextFile(activeFile, content);
+          setSaveState('saved');
+          if (savedClearRef.current) clearTimeout(savedClearRef.current);
+          savedClearRef.current = setTimeout(() => setSaveState('idle'), 2500);
+        } catch {
+          notify('自动保存失败');
+          setSaveState('idle');
+        }
+      }, 1500);
+    },
+    [activeFile, notify],
+  );
 
-      const state = EditorState.create({
-        doc: text,
-        extensions: [
-          basicSetup,
-          markdown({ base: markdownLanguage }),
-          keymap.of([...defaultKeymap, ...historyKeymap]),
-          reviewTheme,
-          updateListener,
-          history(),
-          EditorView.lineWrapping,
-        ],
-      });
-      const view = new EditorView({ state, parent: editorContainerRef.current! });
-      viewRef.current = view;
-    }
+  // 共享 CodeMirror Hook：加载文件、初始化编辑器、内容变更回调
+  const { editorRef, insertMd } = useCodeMirror(activeFile, handleContentChange);
 
-    init();
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (savedClearRef.current) clearTimeout(savedClearRef.current);
+    };
+  }, []);
 
-    return () => { cancelled = true; };
-  }, [activeFile]);
-
+  /** 初始化工作区：读取 review_root 设置并加载目录树 */
   async function initWorkspace() {
     try {
       const root = await getSetting('review_root').catch(() => '');
@@ -82,37 +78,21 @@ export default function ReviewModule() {
       setReviewRoot(dir);
       const t = await readDirectoryTree(dir, 3).catch(() => []);
       setTree(t);
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   }
-
-  const debounceSave = useCallback(
-    (content: string) => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(async () => {
-        if (activeFile) {
-          try { await writeTextFile(activeFile, content); } catch { notify('自动保存失败'); }
-        }
-      }, 1500);
-    },
-    [activeFile],
-  );
-
-  useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    };
-  }, []);
 
   async function handleFileSelect(path: string) {
     setActiveFile(path);
   }
 
+  /** 生成今日复盘模板并刷新目录树 */
   async function handleGenerate() {
     setGenerating(true);
     try {
       const path = await generateDailyReview(reviewRoot);
       setActiveFile(path);
-      // Refresh tree
       const t = await readDirectoryTree(reviewRoot, 3).catch(() => []);
       setTree(t);
       notify('复盘模板已生成', 'success');
@@ -120,19 +100,6 @@ export default function ReviewModule() {
       notify(`生成失败: ${e}`);
     }
     setGenerating(false);
-  }
-
-  // ── Toolbar format helpers ──
-  function formatInsert(before: string, after = '') {
-    const view = viewRef.current;
-    if (!view) return;
-    const { from, to } = view.state.selection.main;
-    const selected = view.state.sliceDoc(from, to);
-    view.dispatch({
-      changes: { from, to, insert: `${before}${selected}${after}` },
-      selection: { anchor: from + before.length },
-    });
-    view.focus();
   }
 
   function renderTree(entries: FsEntry[], depth = 0): React.ReactNode {
@@ -168,7 +135,11 @@ export default function ReviewModule() {
           </div>
           <div className="review-tree-scroll">
             {tree.length === 0 ? (
-              <div className="review-tree-empty">暂无复盘记录</div>
+              <div className="review-tree-empty">
+                <span className="review-empty-emoji">📝</span>
+                <p className="review-empty-title">还没有复盘记录</p>
+                <p className="review-empty-hint">点击上方「生成今日模板」，开始记录你的一天</p>
+              </div>
             ) : (
               renderTree(tree)
             )}
@@ -179,11 +150,12 @@ export default function ReviewModule() {
         <div className="review-editor">
           {activeFile ? (
             <div className="review-toolbar">
-              <button title="Bold" onClick={() => formatInsert('**', '**')}><b>B</b></button>
-              <button title="Italic" onClick={() => formatInsert('*', '*')}><i>I</i></button>
-              <button title="Heading" onClick={() => formatInsert('## ')}>H</button>
-              <button title="Link" onClick={() => formatInsert('[', '](url)')}>🔗</button>
+              <button title="Bold" onClick={() => insertMd('**', '**')}><b>B</b></button>
+              <button title="Italic" onClick={() => insertMd('*', '*')}><i>I</i></button>
+              <button title="Heading" onClick={() => insertMd('## ')}>H</button>
+              <button title="Link" onClick={() => insertMd('[', '](url)')}>🔗</button>
               <div style={{ flex: 1 }} />
+              <SaveStatus state={saveState} />
               <span className="review-file-name">{activeFile.split('/').pop()}</span>
             </div>
           ) : (
@@ -193,7 +165,7 @@ export default function ReviewModule() {
             </div>
           )}
           {activeFile && (
-            <div className="review-cm-container" ref={editorContainerRef} />
+            <div className="review-cm-container" ref={editorRef} />
           )}
         </div>
       </div>

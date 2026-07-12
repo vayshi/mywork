@@ -125,6 +125,44 @@
   text-overflow: ellipsis;
 }
 
+/* 右键上下文菜单：替代原生 prompt 的内联 popover */
+.tree-context-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 140px;
+  background: var(--bg-elevated, var(--bg));
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+  padding: 4px 0;
+}
+
+.tree-context-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  background: transparent;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.tree-context-item:hover {
+  background: var(--fg-hover);
+}
+
+.tree-context-item.danger {
+  color: var(--error, #e5484d);
+}
+
+.tree-context-item.danger:hover {
+  background: color-mix(in oklch, var(--error, #e5484d) 10%, transparent);
+}
+
 .tree-new-form {
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
@@ -209,6 +247,10 @@
 
 .editor-status.unsaved {
   color: var(--warning);
+}
+
+.editor-status.saved {
+  color: color-mix(in oklch, var(--success) 65%, black);
 }
 
 .editor-cm-container {

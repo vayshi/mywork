@@ -201,6 +201,13 @@ modules/settings/
 ### ProgressBar (`components/common/ProgressBar.tsx`)
 - 通用进度条组件
 
+### ConfirmDialog (`components/common/ConfirmDialog.tsx`)
+- 通用确认弹窗（人性化安全原语）。Portal 渲染至 `document.body`。
+- 可达性契约：`role="alertdialog"` + `aria-modal`；打开即聚焦（danger 时聚焦取消钮避免误触）；
+  `Esc` 关闭、点击遮罩关闭、`Tab` 焦点陷阱。
+- `danger` 属性：确认钮用 error 强调色并显示 ⚠️ 图标，提示不可逆。
+- 使用方：在线文档删书签、技能删分类均接入此组件，杜绝无确认的直接删除。
+
 ## 导航配置 (`navConfig.ts`)
 
 ```typescript
