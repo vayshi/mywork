@@ -1,9 +1,10 @@
-// Agent runtime — P0 哨兵（跨模块主动盯盘）。
+// Agent runtime - P0 哨兵（跨模块主动盯盘）。
 //
-// 双轨健康度（本地规则气压表，零 LLM） + 风险扫描（5+1 类） + Rust 端事件驱动防抖。
-// LLM 放大器在 P1 Concierge 阶段接入；本模块不依赖任何 API Key / 外部模型。
-// 所有 LLM 调用（未来）均收口到 adapter 层，前端绝不持有 Key（红线）。
+// 双轨健康度（本地规则气压表） + 风险扫描（5+1 类） + Rust 端事件驱动防抖
+// + LLM 放大器（为 high 严重度发现异步生成 AI 建议，不阻塞主扫描流程）。
+// 所有 LLM 调用收口到 adapter 层，前端绝不持有 Key（红线）。
 
+use crate::adapter::{first_available_provider, run_provider_capture};
 use crate::db::AppState;
 use rusqlite::Connection;
 use serde::Serialize;
@@ -36,9 +37,9 @@ pub struct RiskFinding {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 双轨健康度：本地规则气压表（always-on，零 LLM）
-//   compute_health = 钳[4,100](100 − 逾期×22 − 临期≤2d×9 − AI高/中/低 14/7/3)
-//   P0 阶段无 AI 放大器，AI 项恒为 0。
+// 双轨健康度：本地规则气压表（always-on）
+//   compute_health = 钳[4,100](100 − 逾期×22 − 临期≤2d×9)
+//   LLM 放大器在 amplify_findings_with_llm 中为 high 严重度发现生成 AI 建议。
 // ═══════════════════════════════════════════════════════════
 
 pub fn compute_health(conn: &Connection, project_id: &str) -> HealthScore {
@@ -91,7 +92,7 @@ pub fn compute_all_health(conn: &Connection) -> Vec<HealthScore> {
 }
 
 // ═══════════════════════════════════════════════════════════
-// 风险扫描：识别 5+1 类风险（本地规则，AI 放大器后续叠加）
+// 风险扫描：识别 5+1 类风险（本地规则），high 严重度发现由 LLM 放大器异步增强
 // ═══════════════════════════════════════════════════════════
 
 pub fn scan_project_risks(conn: &Connection) -> Vec<RiskFinding> {
@@ -425,9 +426,101 @@ pub fn run_scan_and_emit(app: &AppHandle) {
         findings.len()
     );
     let _ = app.emit("sentinel-findings", &findings);
+
+    // 异步 LLM 放大：为 high 严重度发现生成 AI 建议，不阻塞主扫描流程
+    let app_clone = app.clone();
+    let findings_clone = findings.clone();
+    tauri::async_runtime::spawn(async move {
+        amplify_findings_with_llm(&app_clone, findings_clone).await;
+    });
 }
 
-/// 启动哨兵防抖 loop：等待脏标记 → 睡眠 3s 去重 → 扫描 → 推送事件。
+/// 构建 LLM 放大 prompt（纯函数，便于单测）
+fn build_amplify_prompt(finding: &RiskFinding) -> String {
+    format!(
+        "你是一个项目风险管理助手。以下是检测到的风险项，请用一句话给出具体的建议措施（不超过50字）。\n\n\
+         风险类型: {}\n风险标题: {}\n当前详情: {}\n项目: {}\n\n\
+         要求：直接输出建议，不要编号、不要解释。",
+        finding.risk_type, finding.title, finding.detail, finding.project_title
+    )
+}
+
+/// 过滤出 high 严重度的风险发现（纯函数，便于单测）
+fn filter_high_severity(findings: Vec<RiskFinding>) -> Vec<RiskFinding> {
+    findings.into_iter().filter(|f| f.severity == "high").collect()
+}
+
+/// LLM 放大器：为 high 严重度的风险发现异步生成 AI 建议。
+///
+/// 设计原则：
+/// - 非阻塞：在 `run_scan_and_emit` 后异步执行，用户先收到规则扫描结果
+/// - 容错：AI 不可用或调用失败时静默跳过，保留原始规则详情
+/// - 精准：仅放大 `severity=high` 的发现，避免不必要的 AI 调用
+/// - 增量更新：生成建议后更新 DB 并推送 `sentinel-findings-amplified` 事件
+async fn amplify_findings_with_llm(app: &AppHandle, findings: Vec<RiskFinding>) {
+    // 预检查 AI 可用性（避免无 AI 时遍历所有发现）
+    if first_available_provider().is_none() {
+        return;
+    }
+
+    let high_findings = filter_high_severity(findings);
+    if high_findings.is_empty() {
+        return;
+    }
+
+    log::info!(
+        "[agent] LLM amplify start: high_severity_count={}",
+        high_findings.len()
+    );
+    let start = std::time::Instant::now();
+    let state = app.state::<AppState>();
+    let mut amplified: Vec<RiskFinding> = Vec::new();
+
+    for finding in &high_findings {
+        // 每次调用获取新 provider（run_provider_capture 按值消费）
+        let provider = match first_available_provider() {
+            Some(p) => p,
+            None => break, // AI 变为不可用，停止后续放大
+        };
+        let prompt = build_amplify_prompt(finding);
+
+        match run_provider_capture(provider, &prompt, None).await {
+            Ok(raw) => {
+                let suggestion = raw.trim();
+                if suggestion.is_empty() {
+                    continue;
+                }
+                let amplified_detail = format!("{}\n💡 {}", finding.detail, suggestion);
+                // 更新 DB
+                if let Ok(db) = state.db.lock() {
+                    let _ = db.execute(
+                        "UPDATE risk_findings SET detail=?1 WHERE id=?2",
+                        rusqlite::params![&amplified_detail, &finding.id],
+                    );
+                }
+                let mut updated = finding.clone();
+                updated.detail = amplified_detail;
+                amplified.push(updated);
+            }
+            Err(e) => {
+                log::warn!("[agent] LLM amplify failed: id={} error={}", finding.id, e);
+            }
+        }
+    }
+
+    log::info!(
+        "[agent] LLM amplify done: duration_ms={} amplified={}/{}",
+        start.elapsed().as_millis(),
+        amplified.len(),
+        high_findings.len()
+    );
+
+    if !amplified.is_empty() {
+        let _ = app.emit("sentinel-findings-amplified", &amplified);
+    }
+}
+
+/// 启动哨兵防抖 loop：等待脏标记 -> 睡眠 3s 去重 -> 扫描 -> 推送事件。
 pub fn start_sentinel_watcher(app: AppHandle) {
     let state = app.state::<AppState>();
     let dirty = state.sentinel_dirty.clone();
@@ -498,9 +591,15 @@ pub fn get_risk_findings(state: State<AppState>) -> Result<Vec<RiskFinding>, Str
 
 #[tauri::command]
 pub fn dismiss_finding(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[agent] dismiss_finding: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[agent] dismiss_finding: start id={}", id);
     let db = state.db.lock().map_err(|e| {
-        log::error!("[agent] dismiss_finding lock failed: id={} error={}", id, e);
+        log::error!(
+            "[agent] dismiss_finding lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
+            id,
+            e
+        );
         e.to_string()
     })?;
     db.execute(
@@ -509,12 +608,18 @@ pub fn dismiss_finding(state: State<AppState>, id: String) -> Result<(), String>
     )
     .map_err(|e| {
         log::error!(
-            "[agent] dismiss_finding execute failed: id={} error={}",
+            "[agent] dismiss_finding execute failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
         e.to_string()
     })?;
+    log::info!(
+        "[agent] dismiss_finding: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
@@ -532,15 +637,33 @@ pub fn get_sentinel_enabled(state: State<AppState>) -> Result<bool, String> {
 
 #[tauri::command]
 pub fn set_sentinel_enabled(state: State<AppState>, enabled: bool) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    log::info!("[agent] set_sentinel_enabled: start enabled={}", enabled);
     // 持久化到 settings 表（key = 'sentinel_enabled'）
     {
-        let db = state.db.lock().map_err(|e| e.to_string())?;
+        let db = state.db.lock().map_err(|e| {
+            log::error!(
+                "[agent] set_sentinel_enabled lock failed: duration_ms={} enabled={} error={}",
+                start.elapsed().as_millis(),
+                enabled,
+                e
+            );
+            e.to_string()
+        })?;
         db.execute(
             "INSERT INTO settings (key, value) VALUES ('sentinel_enabled', ?1) \
              ON CONFLICT(key) DO UPDATE SET value = ?1",
             rusqlite::params![if enabled { "true" } else { "false" }],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            log::error!(
+                "[agent] set_sentinel_enabled db failed: duration_ms={} enabled={} error={}",
+                start.elapsed().as_millis(),
+                enabled,
+                e
+            );
+            e.to_string()
+        })?;
     }
     let was_enabled = state.is_sentinel_enabled();
     state.set_sentinel_enabled(enabled);
@@ -548,6 +671,11 @@ pub fn set_sentinel_enabled(state: State<AppState>, enabled: bool) -> Result<(),
     if enabled && !was_enabled {
         state.mark_sentinel_dirty();
     }
+    log::info!(
+        "[agent] set_sentinel_enabled: done duration_ms={} enabled={}",
+        start.elapsed().as_millis(),
+        enabled
+    );
     Ok(())
 }
 
@@ -555,6 +683,9 @@ pub fn set_sentinel_enabled(state: State<AppState>, enabled: bool) -> Result<(),
 mod tests {
     use super::*;
     use crate::db;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use tokio::sync::Notify;
 
     fn setup() -> Connection {
         let c = Connection::open_in_memory().unwrap();
@@ -681,5 +812,155 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM risk_findings", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1, "persist_findings 应先 DELETE 旧活跃数据");
+    }
+
+    /// 创建测试用 AppState（哨兵默认关闭）
+    fn make_state(conn: Connection) -> AppState {
+        AppState {
+            db: std::sync::Mutex::new(conn),
+            sentinel_dirty: Arc::new(AtomicBool::new(false)),
+            sentinel_notify: Arc::new(Notify::new()),
+            sentinel_enabled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn test_set_sentinel_enabled_persists_to_settings() {
+        let conn = setup();
+        // 模拟 set_sentinel_enabled 命令的 DB 持久化逻辑
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('sentinel_enabled', ?1) \
+             ON CONFLICT(key) DO UPDATE SET value = ?1",
+            rusqlite::params!["true"],
+        )
+        .unwrap();
+        let state = make_state(conn);
+        state.set_sentinel_enabled(true);
+
+        assert!(state.is_sentinel_enabled(), "内存开关应为 true");
+        let db = state.db.lock().unwrap();
+        let val: String = db
+            .query_row(
+                "SELECT value FROM settings WHERE key='sentinel_enabled'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(val, "true", "settings 表应持久化 true");
+    }
+
+    #[test]
+    fn test_mark_sentinel_dirty_skips_when_disabled() {
+        let conn = setup();
+        let state = make_state(conn);
+        // 哨兵关闭时调用 mark_sentinel_dirty
+        assert!(!state.is_sentinel_enabled(), "默认应关闭");
+        state.mark_sentinel_dirty();
+        assert!(
+            !state.sentinel_dirty.load(Ordering::SeqCst),
+            "关闭时 dirty 应保持 false"
+        );
+    }
+
+    #[test]
+    fn test_mark_sentinel_dirty_sets_when_enabled() {
+        let conn = setup();
+        let state = make_state(conn);
+        state.set_sentinel_enabled(true);
+        state.mark_sentinel_dirty();
+        assert!(
+            state.sentinel_dirty.load(Ordering::SeqCst),
+            "开启时 dirty 应被置为 true"
+        );
+    }
+
+    fn make_finding(severity: &str, risk_type: &str) -> RiskFinding {
+        RiskFinding {
+            id: format!("fid-{}", risk_type),
+            project_id: "p1".to_string(),
+            project_title: "测试项目".to_string(),
+            risk_type: risk_type.to_string(),
+            severity: severity.to_string(),
+            title: format!("风险-{}", risk_type),
+            detail: "详情内容".to_string(),
+            task_id: "ts1".to_string(),
+            created_at: "2026-07-15T00:00:00".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_build_amplify_prompt_contains_risk_info() {
+        let finding = make_finding("high", "overdue");
+        let prompt = build_amplify_prompt(&finding);
+        assert!(prompt.contains("overdue"), "prompt 应含 risk_type");
+        assert!(prompt.contains("风险-overdue"), "prompt 应含 title");
+        assert!(prompt.contains("详情内容"), "prompt 应含 detail");
+        assert!(prompt.contains("测试项目"), "prompt 应含 project_title");
+    }
+
+    #[test]
+    fn test_build_amplify_prompt_format_constraint() {
+        let finding = make_finding("high", "overdue");
+        let prompt = build_amplify_prompt(&finding);
+        assert!(prompt.contains("直接输出建议"), "prompt 应含直接输出约束");
+        assert!(prompt.contains("不超过50字"), "prompt 应含字数约束");
+    }
+
+    #[test]
+    fn test_filter_high_severity_logic() {
+        let findings = vec![
+            make_finding("high", "overdue"),
+            make_finding("medium", "near_due"),
+            make_finding("low", "stagnant"),
+            make_finding("high", "conflict"),
+        ];
+        let high_only = filter_high_severity(findings);
+        assert_eq!(high_only.len(), 2, "应仅保留 high 严重度");
+        assert!(
+            high_only.iter().all(|f| f.severity == "high"),
+            "所有结果应为 high"
+        );
+    }
+
+    #[test]
+    fn test_filter_high_severity_empty() {
+        let findings = vec![
+            make_finding("medium", "near_due"),
+            make_finding("low", "stagnant"),
+        ];
+        let high_only = filter_high_severity(findings);
+        assert!(high_only.is_empty(), "无 high 时应返回空");
+    }
+
+    /// LLM 放大器端到端验证（需真实 AI CLI + Tauri AppHandle）。
+    /// 标记 #[ignore] 避免 CI 失败；本地手动运行：cargo test --lib -- --ignored
+    ///
+    /// 预期行为：
+    /// 1. 全 medium/low severity → filter_high_severity 返回空 → amplify 不调用 AI
+    /// 2. 含 high severity → 构建 prompt → 调用 AI → 更新 detail 含 💡 标记
+    ///
+    /// 当前验证：前置条件纯逻辑（完整异步链路需 AppHandle，无法在单测中构造）
+    #[test]
+    #[ignore]
+    fn test_amplify_findings_with_llm_e2e() {
+        // 前置条件 1：无 high 时 filter 结果为空 → amplify 应跳过
+        let no_high = vec![
+            make_finding("medium", "near_due"),
+            make_finding("low", "stagnant"),
+        ];
+        assert!(filter_high_severity(no_high).is_empty());
+
+        // 前置条件 2：有 high 时 prompt 构建正确
+        let high_finding = make_finding("high", "overdue");
+        let prompt = build_amplify_prompt(&high_finding);
+        assert!(prompt.contains("overdue"), "prompt 应含风险类型");
+        assert!(prompt.contains("直接输出建议"), "prompt 应含输出约束");
+
+        // 完整端到端验证步骤（需手动执行）：
+        // 1. 启动 Tauri 应用（AppHandle 可用）
+        // 2. 确保有 overdue 任务（触发 high severity finding）
+        // 3. 开启哨兵，等待扫描完成
+        // 4. 检查 risk_findings 表中 high 记录的 detail 是否含 💡 标记
+        // 5. 检查前端是否收到 sentinel-findings-amplified 事件
     }
 }

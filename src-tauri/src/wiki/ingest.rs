@@ -431,3 +431,198 @@ fn update_log_md(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    /// 创建唯一临时目录用于测试文件写入
+    fn make_temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("personal-os-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_parse_ai_output_direct_json() {
+        let raw = r#"{"entities":["E1"],"concepts":["C1"],"pages":[{"page_type":"source","title":"T","subdir":"s","content":"c"}],"summary":"ok"}"#;
+        let result = parse_ai_output(raw).unwrap();
+        assert_eq!(result.entities, vec!["E1".to_string()]);
+        assert_eq!(result.concepts, vec!["C1".to_string()]);
+        assert_eq!(result.pages.len(), 1);
+        assert_eq!(result.pages[0].title, "T");
+        assert_eq!(result.summary, "ok");
+    }
+
+    #[test]
+    fn test_parse_ai_output_markdown_block() {
+        let raw = r#"Sure, here is the result:
+```json
+{"entities":[],"concepts":[],"pages":[],"summary":"empty"}
+```
+Done."#;
+        let result = parse_ai_output(raw).unwrap();
+        assert_eq!(result.summary, "empty");
+    }
+
+    #[test]
+    fn test_parse_ai_output_with_noise() {
+        let raw = r#"前缀噪声文本 {"entities":["X"],"concepts":[],"pages":[],"summary":"s"} 后缀噪声"#;
+        let result = parse_ai_output(raw).unwrap();
+        assert_eq!(result.entities, vec!["X".to_string()]);
+        assert_eq!(result.summary, "s");
+    }
+
+    #[test]
+    fn test_parse_ai_output_invalid_returns_error() {
+        let raw = "not json at all";
+        let result = parse_ai_output(raw);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_sanitize_filename_replaces_unsafe_chars() {
+        let name = "a/b\\c:d*e?f\"g<h>i|j";
+        let sanitized = sanitize_filename(name);
+        for c in sanitized.chars() {
+            assert!(!matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'));
+        }
+        assert!(sanitized.contains('a'));
+    }
+
+    #[test]
+    fn test_sanitize_subdir_strips_path_traversal() {
+        assert_eq!(sanitize_subdir("../../../etc/passwd"), "etcpasswd");
+        assert_eq!(sanitize_subdir("..\\..\\windows"), "windows");
+        assert_eq!(sanitize_subdir("....//"), "");
+        assert_eq!(sanitize_subdir("04_学习系统"), "04_学习系统");
+    }
+
+    #[test]
+    fn test_count_wikilinks_counts_double_brackets() {
+        assert_eq!(count_wikilinks("[[a]] [[b]]"), 2);
+        assert_eq!(count_wikilinks("no links here"), 0);
+        assert_eq!(count_wikilinks("[[single"), 1);
+        assert_eq!(count_wikilinks(""), 0);
+    }
+
+    #[test]
+    fn test_build_ingest_prompt_contains_source_and_existing_pages() {
+        let source = "这是原始资料内容";
+        let source_path = Path::new("/tmp/raw/test.md");
+        let agents = "规则1";
+        let existing = vec!["已存在页面A".to_string(), "已存在页面B".to_string()];
+
+        let prompt = build_ingest_prompt(source, source_path, agents, &existing);
+
+        assert!(prompt.contains("test.md"), "prompt 应含源文件名");
+        assert!(prompt.contains("这是原始资料内容"), "prompt 应含源内容");
+        assert!(prompt.contains("已存在页面A"), "prompt 应含现有页面列表");
+        assert!(prompt.contains("规则1"), "prompt 应含 AGENTS 规则");
+        assert!(prompt.contains("JSON"), "prompt 应含 JSON 输出要求");
+    }
+
+    #[test]
+    fn test_write_generated_page_creates_file_and_dir() {
+        let wiki_root = make_temp_dir();
+        let page = GeneratedPage {
+            page_type: "entity".to_string(),
+            title: "测试实体".to_string(),
+            subdir: "entities/sub".to_string(),
+            content: "# 测试实体\n内容".to_string(),
+        };
+
+        let file_path = write_generated_page(&page, &wiki_root).unwrap();
+
+        assert!(file_path.exists(), "文件应被创建");
+        assert!(file_path.ends_with("测试实体.md"), "文件名应正确");
+        let content = fs::read_to_string(&file_path).unwrap();
+        assert_eq!(content, "# 测试实体\n内容");
+
+        // 清理
+        let _ = fs::remove_dir_all(&wiki_root);
+    }
+
+    #[test]
+    fn test_update_log_md_appends_entry() {
+        let wiki_root = make_temp_dir();
+        let source_path = Path::new("/tmp/raw/myfile.md");
+        let pages = vec!["entities/Test.md".to_string()];
+
+        // 首次创建
+        update_log_md(&wiki_root, source_path, &pages).unwrap();
+        let log_path = wiki_root.join("log.md");
+        let content1 = fs::read_to_string(&log_path).unwrap();
+        assert!(content1.contains("myfile.md"), "log 应含源文件名");
+        assert!(content1.contains("Test"), "log 应含创建页面");
+
+        // 二次追加
+        let pages2 = vec!["entities/Second.md".to_string()];
+        update_log_md(&wiki_root, source_path, &pages2).unwrap();
+        let content2 = fs::read_to_string(&log_path).unwrap();
+        assert!(content2.contains("Second"), "log 应含第二次条目");
+        assert!(content2.len() > content1.len(), "log 应增长");
+
+        // 清理
+        let _ = fs::remove_dir_all(&wiki_root);
+    }
+
+    /// 端到端 AI 集成测试：验证 ingest_source 完整链路。
+    /// 运行时检测 AI provider 可用性：无 provider 时优雅跳过，有 provider 时真实调用。
+    /// 本地手动运行：cargo test --lib wiki::ingest::tests -- --nocapture
+    #[test]
+    fn test_ingest_source_end_to_end_with_ai() {
+        let workspace = make_temp_dir();
+        fs::create_dir_all(workspace.join("wiki")).unwrap();
+        fs::create_dir_all(workspace.join("raw")).unwrap();
+        fs::write(
+            workspace.join("raw").join("test.md"),
+            "# 测试文章\n\n这是一篇关于机器学习的测试文章。\n机器学习是人工智能的一个分支。",
+        )
+        .unwrap();
+
+        if crate::adapter::first_available_provider().is_none() {
+            eprintln!("[skip] ingest_source e2e: no AI provider available");
+            let _ = fs::remove_dir_all(&workspace);
+            return;
+        }
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result = rt.block_on(ingest_source("raw/test.md", &workspace, None));
+
+        match result {
+            Ok(res) => {
+                assert!(
+                    !res.created_pages.is_empty(),
+                    "应至少创建一个 wiki 页面"
+                );
+                let wiki_files: Vec<_> = fs::read_dir(workspace.join("wiki"))
+                    .unwrap()
+                    .flatten()
+                    .collect();
+                assert!(
+                    !wiki_files.is_empty(),
+                    "wiki 目录应有新生成的文件"
+                );
+                let log_content = fs::read_to_string(workspace.join("wiki").join("log.md"))
+                    .unwrap_or_default();
+                assert!(
+                    log_content.contains("test.md"),
+                    "log.md 应含源文件记录"
+                );
+            }
+            Err(e) => {
+                // CLI 配置存在但二进制不可执行时优雅跳过（不算测试失败）
+                if e.contains("program not found") || e.contains("No AI provider available") {
+                    eprintln!("[skip] ingest_source e2e: AI CLI not executable: {}", e);
+                    let _ = fs::remove_dir_all(&workspace);
+                    return;
+                }
+                panic!("ingest_source 端到端测试失败: {}", e);
+            }
+        }
+
+        let _ = fs::remove_dir_all(&workspace);
+    }
+}
