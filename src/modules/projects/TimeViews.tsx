@@ -22,19 +22,17 @@ export default function TimeViews({ view }: TimeViewsProps) {
 
   useEffect(() => {
     setStatusFilter('all');
-    loadData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view]);
-
-  // U6: 单次 JOIN 查询替代四层嵌套 Promise.all，消除 N+1
-  async function loadData() {
-    try {
-      const subs = await getDueSubs(view);
-      setItems(subs);
-    } catch (e) {
-      notify(`加载失败: ${e}`);
-    }
-  }
+    let cancelled = false;
+    (async () => {
+      try {
+        const subs = await getDueSubs(view);
+        if (!cancelled) setItems(subs);
+      } catch (e) {
+        if (!cancelled) notify(`加载失败: ${e}`);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [view, notify]);
 
   const headerTitle = view === 'today' ? '今日待办' : '已逾期任务';
 

@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { chatExecute } from '@/services/tauri';
+import { chatExecute, listChatMessages, clearChatMessages } from '@/services/tauri';
 import { logger } from '../utils/logger';
 
 interface ChatMessage {
@@ -17,34 +17,34 @@ interface UseChatReturn {
   isRunning: boolean;
 }
 
-const STORAGE_KEY = 'personal-os-chat-history';
-
 /** Detect whether Tauri IPC bridge is available */
 function isTauri(): boolean {
   return !!window.__TAURI_INTERNALS__;
 }
 
-function loadHistory(): ChatMessage[] {
+/** 从后端加载对话历史并转换为前端 ChatMessage 格式。 */
+async function loadHistoryFromBackend(): Promise<ChatMessage[]> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const records = await listChatMessages(100);
+    if (!records) return [];
+    return records
+      .filter((r) => r.role === 'user' || r.role === 'assistant')
+      .map((r, idx) => ({
+        id: r.id,
+        role: r.role as 'user' | 'assistant',
+        content: r.content,
+        timestamp: new Date(r.created_at).getTime() || idx,
+      }));
   } catch (e) {
-    logger.warn('[chat] loadHistory skipped:', e);
+    logger.warn('[chat] loadHistoryFromBackend failed:', e);
     return [];
   }
 }
 
-function saveHistory(msgs: ChatMessage[]) {
-  try {
-    // Keep last 50 messages
-    const trimmed = msgs.slice(-50);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
-  } catch (e) { logger.warn('[chat] saveHistory skipped:', e); }
-}
-
 export function useChat(): UseChatReturn {
-  const [messages, setMessages] = useState<ChatMessage[]>(loadHistory);
-  const [isRunning, setIsRunning] = useState(false);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // 初始为 true，防止历史加载期间用户发送消息引发竞态（U4 R9）
+  const [isRunning, setIsRunning] = useState(true);
   const streamRef = useRef<string>('');
   // 消息 ID 计数器迁移为实例级 ref，避免模块级可变状态在多实例/HMR 下冲突
   const msgCounterRef = useRef(0);
@@ -53,27 +53,62 @@ export function useChat(): UseChatReturn {
     return `msg-${Date.now()}-${msgCounterRef.current}`;
   }, []);
 
+  // 启动时从后端加载历史对话。完成后释放 isRunning 守卫。
+  useEffect(() => {
+    if (!isTauri()) {
+      // 非 Tauri 环境（浏览器开发）直接释放守卫
+      setIsRunning(false);
+      return;
+    }
+    let cancelled = false;
+    loadHistoryFromBackend()
+      .then((history) => {
+        if (cancelled) return;
+        if (history.length > 0) {
+          setMessages(history);
+        }
+      })
+      .catch((e) => {
+        logger.warn('[chat] loadHistoryFromBackend error:', e);
+      })
+      .finally(() => {
+        if (!cancelled) setIsRunning(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Listen for streaming events from Tauri backend (skip in browser)
+  // Throttle setState to avoid high-frequency array allocation during streaming
+  const pendingFlush = useRef(false);
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (!isTauri()) return;
     const unlistenStream = listen<string>('chat-stream', (event) => {
       streamRef.current += event.payload;
-      setMessages((prev) => {
-        const updated = [...prev];
-        const last = updated[updated.length - 1];
-        if (last && last.role === 'assistant') {
-          updated[updated.length - 1] = { ...last, content: streamRef.current };
-        }
-        return updated;
-      });
+      if (!pendingFlush.current) {
+        pendingFlush.current = true;
+        flushTimer.current = setTimeout(() => {
+          pendingFlush.current = false;
+          setMessages((prev) => {
+            const updated = [...prev];
+            const last = updated[updated.length - 1];
+            if (last && last.role === 'assistant') {
+              updated[updated.length - 1] = { ...last, content: streamRef.current };
+            }
+            return updated;
+          });
+        }, 50);
+      }
     });
 
     const unlistenClear = listen('chat-clear', () => {
       setMessages([]);
-      localStorage.removeItem(STORAGE_KEY);
     });
 
     return () => {
+      if (flushTimer.current) clearTimeout(flushTimer.current);
       unlistenStream.then((fn) => fn());
       unlistenClear.then((fn) => fn());
     };
@@ -97,11 +132,7 @@ export function useChat(): UseChatReturn {
     };
 
     streamRef.current = '';
-    setMessages((prev) => {
-      const withUserAndAssistant = [...prev, userMsg, assistantMsg];
-      saveHistory(withUserAndAssistant);
-      return withUserAndAssistant;
-    });
+    setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setIsRunning(true);
 
     try {
@@ -124,15 +155,13 @@ export function useChat(): UseChatReturn {
       });
     }
     setIsRunning(false);
-    setMessages((prev) => {
-      saveHistory(prev);
-      return prev;
-    });
   }, [isRunning]);
 
   const clearMessages = useCallback(() => {
     setMessages([]);
-    localStorage.removeItem(STORAGE_KEY);
+    if (isTauri()) {
+      clearChatMessages().catch((e) => logger.warn('[chat] clearChatMessages failed:', e));
+    }
   }, []);
 
   return { messages, sendMessage, clearMessages, isRunning };

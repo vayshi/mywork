@@ -84,7 +84,10 @@ export default function App() {
 
   const handleNavigate = useCallback(
     (module: string) => {
-      setActiveModule(module as ModuleId);
+      const VALID_MODULES: ModuleId[] = ['dashboard', 'projects', 'skills', 'writing', 'online-docs', 'review', 'settings', 'memory'];
+      if (VALID_MODULES.includes(module as ModuleId)) {
+        setActiveModule(module as ModuleId);
+      }
     },
     [setActiveModule],
   );

@@ -48,7 +48,8 @@ export function useAsyncData<T>(
         if (showError) notify(msg);
       }
     }
-  }, deps); // eslint-disable-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- deps is a user-provided array parameter; fetcherRef prevents stale closures
+  }, deps);
 
   useEffect(() => {
     cancelledRef.current = false;
