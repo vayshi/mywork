@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { sendNotification, isPermissionGranted, requestPermission } from '@tauri-apps/plugin-notification';
 import { getDueTasks } from '@/services/tauri';
+import { logger } from '@/utils/logger';
 import type { DueTask } from '@/types';
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 分钟轮询一次
@@ -45,7 +46,7 @@ export function useDueNotify() {
         }
       } catch (e) {
         // 权限未授予 or 插件不可用 → 静默忽略，不阻塞应用
-        console.warn('[useDueNotify] skipped:', e);
+        logger.warn('[useDueNotify] skipped:', e);
       }
     };
 

@@ -5,7 +5,7 @@
 // module would be over-engineering.
 
 use crate::adapter::{build_providers, first_available_provider};
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, State};
 
 /// Whitelist of accepted slash commands: (name, short description).
 static ALLOWED_SLASH_COMMANDS: &[(&str, &str)] = &[
@@ -25,7 +25,6 @@ static ALLOWED_SLASH_COMMANDS: &[(&str, &str)] = &[
 pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), String> {
     log::info!("[chat] chat_execute: start");
     let parts: Vec<&str> = message.split_whitespace().collect();
-    let msg_lower = message.to_lowercase();
     if message.starts_with('/') {
         let main = parts.first().map(|s| &s[1..]).unwrap_or("");
         log::info!("[chat] chat_execute slash command: cmd={}", main);
@@ -45,6 +44,13 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
         }
         match main {
             "clear" => {
+                // 清空前端聊天显示 + DB 对话历史
+                let state = app.state::<crate::db::AppState>();
+                if let Ok(conn) = state.db.lock() {
+                    if let Err(e) = conn.execute("DELETE FROM chat_messages", []) {
+                        log::warn!("[chat] clear messages failed: {}", e);
+                    }
+                }
                 app.emit("chat-clear", ()).map_err(|e| {
                     log::error!("[chat] chat_execute emit chat-clear failed: error={}", e);
                     e.to_string()
@@ -119,11 +125,13 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
                         Some(p) if p.is_available() => {
                             let state = app.state::<crate::db::AppState>();
                             if let Ok(conn) = state.db.lock() {
-                                let _ = conn.execute(
+                                if let Err(e) = conn.execute(
                                     "INSERT INTO settings (key, value) VALUES ('active_provider', ?1) \
                                      ON CONFLICT(key) DO UPDATE SET value=?1",
                                     rusqlite::params![p.name()],
-                                );
+                                ) {
+                                    log::warn!("[chat] save active_provider failed: {}", e);
+                                }
                             }
                             emit_text(&app, &format!("Switched to {}", p.display_name())).await?
                         }
@@ -177,43 +185,14 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
         }
         return Ok(());
     }
-    if let Some(provider) = first_available_provider() {
-        log::info!(
-            "[chat] chat_execute ai call: provider={}",
-            provider.display_name()
-        );
-        emit_text(&app, &format!("Thinking ({}...)", provider.display_name()))
-            .await
-            .map_err(|e| {
-                log::error!("[chat] chat_execute emit thinking failed: error={}", e);
-                e
-            })?;
-        let a = app.clone();
-        tokio::task::spawn_blocking(move || {
-            let _ = provider.execute(&message, &|line| {
-                let _ = a.emit("chat-stream", &line);
-            });
-        })
+    // 非 slash 命令：走 Agent Loop（HTTP 优先，CLI 回退）
+    log::info!("[chat] chat_execute agent loop dispatch");
+    crate::agent::loop_runner::run(&app, &message)
         .await
         .map_err(|e| {
-            log::error!("[chat] chat_execute ai spawn_blocking failed: error={}", e);
-            format!("{}", e)
-        })?;
-    } else {
-        log::warn!("[chat] chat_execute no ai provider available");
-        let nl = if msg_lower.contains("你好")
-            || msg_lower.contains("hello")
-            || msg_lower.contains("hi")
-        {
-            "Hello! Install claude/codex for AI.\nCommands: /help".to_string()
-        } else {
-            format!("Got: \"{}\"\nType /help", message)
-        };
-        emit_text(&app, &nl).await.map_err(|e| {
-            log::error!("[chat] chat_execute emit fallback failed: error={}", e);
+            log::error!("[chat] chat_execute agent loop failed: error={}", e);
             e
         })?;
-    }
     Ok(())
 }
 
@@ -447,4 +426,175 @@ async fn run_context(app: &tauri::AppHandle) -> Result<(), String> {
         e
     })?;
     Ok(())
+}
+
+// ═══════ 对话历史持久化（U5）═══════
+
+/// 对话历史记录（对应 chat_messages 表）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub tool_calls: String,
+    pub tool_call_id: String,
+    pub tool_name: String,
+    pub seq: i64,
+    pub created_at: String,
+}
+
+/// 查询最近 N 条对话历史（按 seq 升序返回，便于前端直接渲染）。
+/// 默认 limit=100，最大 500。
+#[tauri::command]
+pub fn list_chat_messages(
+    state: State<crate::db::AppState>,
+    limit: Option<i64>,
+) -> Result<Vec<ChatMessage>, String> {
+    let limit = limit.unwrap_or(100).clamp(1, 500);
+    let db = state.db.lock().map_err(|e| {
+        log::error!("[chat] list_chat_messages lock failed: error={}", e);
+        e.to_string()
+    })?;
+    // 子查询先按 seq DESC 取最近 limit 条，外层再按 seq ASC 返回（最早在前）
+    let mut stmt = db
+        .prepare(
+            "SELECT id, role, content, tool_calls, tool_call_id, tool_name, seq, created_at \
+             FROM (SELECT id, role, content, tool_calls, tool_call_id, tool_name, seq, created_at \
+                   FROM chat_messages ORDER BY seq DESC LIMIT ?1) \
+             ORDER BY seq ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<ChatMessage> = stmt
+        .query_map(rusqlite::params![limit], |row| {
+            Ok(ChatMessage {
+                id: row.get(0)?,
+                role: row.get(1)?,
+                content: row.get(2)?,
+                tool_calls: row.get(3)?,
+                tool_call_id: row.get(4)?,
+                tool_name: row.get(5)?,
+                seq: row.get(6)?,
+                created_at: row.get(7)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(rows)
+}
+
+/// 清空所有对话历史。
+#[tauri::command]
+pub fn clear_chat_messages(state: State<crate::db::AppState>) -> Result<(), String> {
+    let db = state.db.lock().map_err(|e| {
+        log::error!("[chat] clear_chat_messages lock failed: error={}", e);
+        e.to_string()
+    })?;
+    db.execute("DELETE FROM chat_messages", []).map_err(|e| {
+        log::error!("[chat] clear_chat_messages delete failed: error={}", e);
+        e.to_string()
+    })?;
+    log::info!("[chat] clear_chat_messages: all messages cleared");
+    Ok(())
+}
+
+// ═══════ 对话历史持久化内部接口（供 agent::loop_runner 调用）═══════
+
+/// 加载最近 N 条历史消息，返回 Message 列表（最早在前）。
+/// 供 Agent Loop 在循环开始时注入上下文。
+/// 按 seq 升序排序以避免同时间戳导致的顺序不确定（R6）。
+pub fn load_recent_messages(
+    conn: &rusqlite::Connection,
+    limit: i64,
+) -> Vec<crate::agent::types::Message> {
+    // 子查询先按 seq DESC 取最近 limit 条，外层再按 seq ASC 返回（最早在前）
+    let mut stmt = match conn.prepare(
+        "SELECT role, content, tool_calls, tool_call_id, tool_name \
+         FROM (SELECT role, content, tool_calls, tool_call_id, tool_name, seq \
+               FROM chat_messages ORDER BY seq DESC LIMIT ?1) \
+         ORDER BY seq ASC",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("[chat] load_recent_messages prepare failed: error={}", e);
+            return Vec::new();
+        }
+    };
+    let rows: Vec<crate::agent::types::Message> = stmt
+        .query_map(rusqlite::params![limit], |row| {
+            let role: String = row.get(0)?;
+            let content: String = row.get(1)?;
+            let tool_calls_json: String = row.get(2).unwrap_or_default();
+            let tool_call_id: String = row.get(3).unwrap_or_default();
+            let tool_name: String = row.get(4).unwrap_or_default();
+            // 反序列化 tool_calls
+            let tool_calls: Vec<crate::agent::types::ToolCall> =
+                if tool_calls_json.is_empty() || tool_calls_json == "[]" {
+                    Vec::new()
+                } else {
+                    serde_json::from_str(&tool_calls_json).unwrap_or_default()
+                };
+            Ok(crate::agent::types::Message {
+                role,
+                content,
+                tool_calls,
+                tool_call_id,
+                tool_name,
+            })
+        })
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.ok())
+        .collect();
+    rows
+}
+
+/// 批量保存消息到 chat_messages 表（使用事务保证原子性）。
+/// 每条消息递增 seq，避免同事务时间戳相同导致排序错乱（R6）。
+pub fn save_messages(conn: &mut rusqlite::Connection, messages: &[crate::agent::types::Message]) {
+    let tx = match conn.transaction() {
+        Ok(t) => t,
+        Err(e) => {
+            log::error!("[chat] save_messages transaction begin failed: error={}", e);
+            return;
+        }
+    };
+    // 查询当前最大 seq 作为本次写入的起点
+    let mut next_seq: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_messages",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    for msg in messages {
+        let id = uuid::Uuid::new_v4().to_string();
+        let tool_calls_json = if msg.tool_calls.is_empty() {
+            "[]".to_string()
+        } else {
+            serde_json::to_string(&msg.tool_calls).unwrap_or_else(|_| "[]".to_string())
+        };
+        if let Err(e) = tx.execute(
+            "INSERT INTO chat_messages (id, role, content, tool_calls, tool_call_id, tool_name, seq) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![id, msg.role, msg.content, tool_calls_json, msg.tool_call_id, msg.tool_name, next_seq],
+        ) {
+            log::error!(
+                "[chat] save_messages insert failed: role={} error={}",
+                msg.role,
+                e
+            );
+            if let Err(e) = tx.rollback() {
+                log::warn!("[chat] save_messages rollback failed: {}", e);
+            }
+            return;
+        }
+        next_seq += 1;
+    }
+    if let Err(e) = tx.commit() {
+        log::error!("[chat] save_messages commit failed: error={}", e);
+        return;
+    }
+    log::info!("[chat] save_messages: saved {} messages", messages.len());
 }

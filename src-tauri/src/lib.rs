@@ -50,14 +50,20 @@ pub fn run() {
             let db_path = app_dir.join("personal-os.db");
             log::info!("[boot] db path: {}", db_path.display());
 
-            let conn = rusqlite::Connection::open(&db_path).unwrap_or_else(|e| {
-                panic!(
+            let conn = rusqlite::Connection::open(&db_path).map_err(|e| {
+                let msg = format!(
                     "无法打开数据库 {}: {}。请检查文件权限和磁盘空间。",
                     db_path.display(),
                     e
-                )
-            });
-            db::init_database(&conn).expect("数据库初始化失败，请检查数据库文件是否损坏");
+                );
+                log::error!("[boot] {}", msg);
+                msg
+            })?;
+            db::init_database(&conn).map_err(|e| {
+                let msg = format!("数据库初始化失败: {}", e);
+                log::error!("[boot] {}", msg);
+                msg
+            })?;
             log::info!("[boot] database initialized");
 
             let sentinel_on = conn
@@ -76,14 +82,16 @@ pub fn run() {
                 sentinel_enabled: Arc::new(AtomicBool::new(sentinel_on)),
             });
 
-            agent::start_sentinel_watcher(app.handle().clone());
+            agent::sentinel::start_sentinel_watcher(app.handle().clone());
             app.state::<AppState>().mark_sentinel_dirty();
 
             {
                 let h = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let st = h.state::<AppState>();
-                    let _ = crate::commands::knowledge::rebuild_kb_index_impl(&st);
+                    if let Err(e) = crate::commands::knowledge::rebuild_kb_index_impl(&st) {
+                        log::warn!("[boot] KB rebuild failed: {}", e);
+                    }
                 });
             }
 
@@ -133,7 +141,14 @@ pub fn run() {
             commands::skills::delete_skill_category,
             commands::skills::move_skill_category,
             commands::skills::reorder_skill_categories,
+            commands::skills::reorder_skills_in_category,
             commands::skills::debug_skills_state,
+            commands::skills::get_sops,
+            commands::skills::get_sop,
+            commands::skills::create_sop,
+            commands::skills::update_sop,
+            commands::skills::delete_sop,
+            commands::skills::generate_sop_from_skill,
             commands::bookmarks::get_bookmarks,
             commands::bookmarks::get_bookmark,
             commands::bookmarks::get_archived_bookmarks,
@@ -167,6 +182,7 @@ pub fn run() {
             commands::dashboard::update_countdown,
             commands::dashboard::delete_countdown,
             commands::dashboard::get_dashboard_week_tasks,
+            commands::dashboard::get_project_recent_subs,
             commands::reviews::get_reviews,
             commands::reviews::upsert_review,
             commands::reviews::generate_daily_review,
@@ -201,6 +217,8 @@ pub fn run() {
             commands::system::test_provider_connection,
             commands::system::get_log_file_path,
             commands::chat::chat_execute,
+            commands::chat::list_chat_messages,
+            commands::chat::clear_chat_messages,
             commands::concierge::concierge_plan,
             commands::concierge::create_project_from_plan,
             commands::knowledge::rebuild_kb_index,
@@ -211,12 +229,14 @@ pub fn run() {
             fs::create_directory,
             fs::delete_file,
             fs::rename_file,
-            agent::get_health_scores,
-            agent::get_risk_findings,
-            agent::dismiss_finding,
-            agent::rescan_sentinel,
-            agent::get_sentinel_enabled,
-            agent::set_sentinel_enabled,
+            agent::sentinel::get_health_scores,
+            agent::sentinel::get_risk_findings,
+            agent::sentinel::dismiss_finding,
+            agent::sentinel::rescan_sentinel,
+            agent::sentinel::get_sentinel_enabled,
+            agent::sentinel::set_sentinel_enabled,
+            agent::sentinel::get_sentinel_report,
+            agent::sentinel::apply_sentinel_suggestion,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Personal OS");

@@ -1,8 +1,13 @@
 use std::io::BufRead;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+pub mod http;
+
+pub use http::{HttpProtocol, HttpProvider, HttpProviderConfig};
 
 /// Unified trait for AI CLI providers.
 pub trait AiProvider: Send + Sync {
@@ -19,6 +24,109 @@ pub trait AiProvider: Send + Sync {
 /// AI CLI 子进程的最长允许运行时间（5 分钟）。
 const AI_CLI_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Windows 可执行文件扩展名优先级：.exe > .cmd > .bat
+/// 过滤 Unix shell 脚本（.sh）以避免在 Windows 上错误执行。
+#[cfg(windows)]
+const WINDOWS_EXTS: &[&str] = &[".exe", ".cmd", ".bat"];
+
+/// 解析 CLI 可执行文件路径。
+///
+/// 优先级：
+/// 1. 环境变量 `{NAME}_BIN`（如 `CLAUDE_BIN`）— 用户指定的绝对路径
+/// 2. 手动遍历 PATH 环境变量 + PATHEXT 扩展名（Windows）
+///    Windows 扩展名优先级：.exe(3) > .cmd(2) > .bat(1)，过滤 Unix shell 脚本
+/// 3. 非 Windows：直接返回 name（依赖系统 PATH 解析）
+///
+/// 此函数避免依赖外部 `where`/`which` 命令，因为这些命令在某些 Windows 环境
+/// （如打包后的 Tauri 应用）中可能不可用或行为异常。
+fn resolve_cli_path(name: &str) -> Option<PathBuf> {
+    // 1. 环境变量 {NAME}_BIN
+    let env_key = format!("{}_BIN", name.to_uppercase());
+    if let Ok(v) = std::env::var(&env_key) {
+        let p = PathBuf::from(&v);
+        if p.is_file() {
+            log::debug!(
+                "[adapter] resolve_cli_path: name={} source=env_{} path={}",
+                name,
+                env_key,
+                p.display()
+            );
+            return Some(p);
+        }
+    }
+
+    // 2. 遍历 PATH
+    let path_env = match std::env::var("PATH") {
+        Ok(s) => s,
+        Err(_) => return None,
+    };
+
+    #[cfg(windows)]
+    {
+        // Windows：对每个 PATH 目录，按优先级尝试 .exe/.cmd/.bat
+        for dir in std::env::split_paths(&path_env) {
+            for ext in WINDOWS_EXTS {
+                let candidate = dir.join(format!("{}{}", name, ext));
+                if candidate.is_file() {
+                    log::debug!(
+                        "[adapter] resolve_cli_path: name={} source=path ext={} path={}",
+                        name,
+                        ext,
+                        candidate.display()
+                    );
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(not(windows))]
+    {
+        // Unix：PATH 中查找同名可执行文件
+        for dir in std::env::split_paths(&path_env) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                log::debug!(
+                    "[adapter] resolve_cli_path: name={} source=path path={}",
+                    name,
+                    candidate.display()
+                );
+                return Some(candidate);
+            }
+        }
+        None
+    }
+}
+
+/// 检查 CLI 是否可用（通过 resolve_cli_path 是否解析到文件）。
+fn cli_exists(name: &str) -> bool {
+    resolve_cli_path(name).is_some()
+}
+
+/// 构建配置好的 Command（未 spawn）。
+///
+/// 在 Windows 上，对于 .cmd/.bat 文件，需要通过 `cmd /C` 调用以正确执行批处理脚本。
+/// 对于 .exe 文件，直接构造 Command。
+fn build_command(resolved: &Path, args: &[&str]) -> Command {
+    #[cfg(windows)]
+    {
+        if let Some(ext) = resolved.extension().and_then(|s| s.to_str()) {
+            let ext_low = ext.to_lowercase();
+            if ext_low == "cmd" || ext_low == "bat" {
+                // 批处理脚本必须通过 cmd /C 启动
+                let mut cmd = Command::new("cmd");
+                cmd.arg("/C").arg(resolved).args(args);
+                return cmd;
+            }
+        }
+    }
+    // 默认：直接构造（.exe 或 Unix 可执行文件）
+    let mut cmd = Command::new(resolved);
+    cmd.args(args);
+    cmd
+}
+
 /// Build a child process for the given CLI command and arguments.
 /// Returns (child, stdout_reader).
 ///
@@ -30,21 +138,34 @@ const AI_CLI_TIMEOUT: Duration = Duration::from_secs(300);
 /// 输出且不退出」时循环内超时检查无法触发的问题。
 fn spawn_and_stream(cmd: &str, args: &[&str], on_line: &dyn Fn(String)) -> Result<(), String> {
     let start = std::time::Instant::now();
+    // 解析可执行文件路径（环境变量 > PATH 遍历）
+    let resolved = resolve_cli_path(cmd).ok_or_else(|| {
+        let err = format!("Failed to start {}: program not found", cmd);
+        log::error!(
+            "[adapter] AI CLI resolve failed: cmd={} duration_ms={} error=not_found",
+            cmd,
+            start.elapsed().as_millis()
+        );
+        err
+    })?;
+
     log::info!(
-        "[adapter] AI CLI start: cmd={} args_count={}",
+        "[adapter] AI CLI start: cmd={} resolved={} args_count={}",
         cmd,
+        resolved.display(),
         args.len()
     );
-    let mut child = Command::new(cmd)
-        .args(args)
+
+    let mut child = build_command(&resolved, args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
             let err = format!("Failed to start {}: {}", cmd, e);
             log::error!(
-                "[adapter] AI CLI failed: cmd={} duration_ms={} error={}",
+                "[adapter] AI CLI failed: cmd={} resolved={} duration_ms={} error={}",
                 cmd,
+                resolved.display(),
                 start.elapsed().as_millis(),
                 err
             );
@@ -149,16 +270,6 @@ fn spawn_and_stream(cmd: &str, args: &[&str], on_line: &dyn Fn(String)) -> Resul
     Ok(())
 }
 
-/// Check if a command exists by running `which`/`where`.
-fn command_exists(cmd: &str) -> bool {
-    let which = if cfg!(windows) { "where" } else { "which" };
-    Command::new(which)
-        .arg(cmd)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
 // ═══════════════════════════════════════════════════════════
 // Claude Code
 // ═══════════════════════════════════════════════════════════
@@ -179,7 +290,7 @@ impl AiProvider for ClaudeProvider {
     }
 
     fn is_available(&self) -> bool {
-        command_exists("claude")
+        cli_exists("claude")
     }
 }
 
@@ -203,7 +314,7 @@ impl AiProvider for CodexProvider {
     }
 
     fn is_available(&self) -> bool {
-        command_exists("codex")
+        cli_exists("codex")
     }
 }
 
@@ -227,7 +338,7 @@ impl AiProvider for OpenCodeProvider {
     }
 
     fn is_available(&self) -> bool {
-        command_exists("opencode")
+        cli_exists("opencode")
     }
 }
 
@@ -251,7 +362,7 @@ impl AiProvider for GeminiProvider {
     }
 
     fn is_available(&self) -> bool {
-        command_exists("gemini")
+        cli_exists("gemini")
     }
 }
 
@@ -379,7 +490,7 @@ pub async fn run_provider_capture(
     }
 }
 
-// ═══════ Provider 预设（供设置页下拉框使用）═══════
+// ═════════════ Provider 预设（供设置页下拉框使用）═════════════
 // 数据来源：cc-switch 项目（https://github.com/farion1231/cc-switch）+ 主流厂商官方文档
 // 精选主流供应商，覆盖国际 + 国内主流，供前端选择后自动带出 base_url 和模型列表。
 

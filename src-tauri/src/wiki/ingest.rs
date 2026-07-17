@@ -468,7 +468,8 @@ Done."#;
 
     #[test]
     fn test_parse_ai_output_with_noise() {
-        let raw = r#"前缀噪声文本 {"entities":["X"],"concepts":[],"pages":[],"summary":"s"} 后缀噪声"#;
+        let raw =
+            r#"前缀噪声文本 {"entities":["X"],"concepts":[],"pages":[],"summary":"s"} 后缀噪声"#;
         let result = parse_ai_output(raw).unwrap();
         assert_eq!(result.entities, vec!["X".to_string()]);
         assert_eq!(result.summary, "s");
@@ -486,7 +487,10 @@ Done."#;
         let name = "a/b\\c:d*e?f\"g<h>i|j";
         let sanitized = sanitize_filename(name);
         for c in sanitized.chars() {
-            assert!(!matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'));
+            assert!(!matches!(
+                c,
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+            ));
         }
         assert!(sanitized.contains('a'));
     }
@@ -593,24 +597,15 @@ Done."#;
 
         match result {
             Ok(res) => {
-                assert!(
-                    !res.created_pages.is_empty(),
-                    "应至少创建一个 wiki 页面"
-                );
+                assert!(!res.created_pages.is_empty(), "应至少创建一个 wiki 页面");
                 let wiki_files: Vec<_> = fs::read_dir(workspace.join("wiki"))
                     .unwrap()
                     .flatten()
                     .collect();
-                assert!(
-                    !wiki_files.is_empty(),
-                    "wiki 目录应有新生成的文件"
-                );
-                let log_content = fs::read_to_string(workspace.join("wiki").join("log.md"))
-                    .unwrap_or_default();
-                assert!(
-                    log_content.contains("test.md"),
-                    "log.md 应含源文件记录"
-                );
+                assert!(!wiki_files.is_empty(), "wiki 目录应有新生成的文件");
+                let log_content =
+                    fs::read_to_string(workspace.join("wiki").join("log.md")).unwrap_or_default();
+                assert!(log_content.contains("test.md"), "log.md 应含源文件记录");
             }
             Err(e) => {
                 // CLI 配置存在但二进制不可执行时优雅跳过（不算测试失败）

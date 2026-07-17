@@ -4,6 +4,7 @@
 // 参照 projects.rs 的连接获取与 bookmarks.rs 的行映射模式。
 
 use super::{new_id, now_str};
+use crate::commands::knowledge::{delete_kb_entry, upsert_kb_entry};
 use crate::db::AppState;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -54,20 +55,15 @@ pub struct StrategyDoc {
 #[tauri::command]
 pub fn list_learnings(state: State<AppState>) -> Result<Vec<Learning>, String> {
     let db = state.db.lock().map_err(|e| {
-        log::error!("[memory] list_learnings lock failed: error={}", e);
+        log::error!("[memory] list_learnings lock poisoned: {}", e);
         e.to_string()
     })?;
-    let mut stmt = db
-        .prepare(
-            "SELECT id, title, content, source_file, tags, created_at, updated_at \
-             FROM learnings ORDER BY created_at DESC",
-        )
-        .map_err(|e| {
-            log::error!("[memory] list_learnings prepare failed: error={}", e);
-            e.to_string()
-        })?;
-    let rows = stmt
-        .query_map([], |row| {
+    crate::db::query_rows(
+        &db,
+        "SELECT id, title, content, source_file, tags, created_at, updated_at \
+         FROM learnings ORDER BY created_at DESC",
+        [],
+        |row| {
             Ok(Learning {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -77,14 +73,8 @@ pub fn list_learnings(state: State<AppState>) -> Result<Vec<Learning>, String> {
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
             })
-        })
-        .map_err(|e| {
-            log::error!("[memory] list_learnings query_map failed: error={}", e);
-            e.to_string()
-        })?
-        .filter_map(|r| r.ok())
-        .collect();
-    Ok(rows)
+        },
+    )
 }
 
 /// 获取单条学习记录。
@@ -137,10 +127,12 @@ pub fn create_learning(
     source_file: Option<String>,
     tags: Option<String>,
 ) -> Result<Learning, String> {
-    log::info!("[memory] create_learning: title={}", title);
+    let start = std::time::Instant::now();
+    log::info!("[memory] create_learning: start title={}", title);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[memory] create_learning lock failed: title={} error={}",
+            "[memory] create_learning lock failed: duration_ms={} title={} error={}",
+            start.elapsed().as_millis(),
             title,
             e
         );
@@ -158,12 +150,21 @@ pub fn create_learning(
     )
     .map_err(|e| {
         log::error!(
-            "[memory] create_learning db failed: title={} error={}",
+            "[memory] create_learning db failed: duration_ms={} title={} error={}",
+            start.elapsed().as_millis(),
             title,
             e
         );
         e.to_string()
     })?;
+    // 增量更新知识库索引
+    let body = format!("{}\n{}", title, content);
+    upsert_kb_entry(&db, "learning", &id, &title, &body, None);
+    log::info!(
+        "[memory] create_learning: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(Learning {
         id,
         title,
@@ -185,10 +186,12 @@ pub fn update_learning(
     source_file: Option<String>,
     tags: Option<String>,
 ) -> Result<(), String> {
-    log::info!("[memory] update_learning: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[memory] update_learning: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[memory] update_learning lock failed: id={} error={}",
+            "[memory] update_learning lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -204,16 +207,26 @@ pub fn update_learning(
             ("source_file", source_file.as_deref()),
             ("tags", tags.as_deref()),
         ],
-    )
+    )?;
+    // 增量更新知识库索引：重新读取当前行
+    sync_memory_fts(&db, "learning", &id);
+    log::info!(
+        "[memory] update_learning: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
+    Ok(())
 }
 
 /// 删除学习记录。
 #[tauri::command]
 pub fn delete_learning(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[memory] delete_learning: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[memory] delete_learning: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[memory] delete_learning lock failed: id={} error={}",
+            "[memory] delete_learning lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -221,9 +234,21 @@ pub fn delete_learning(state: State<AppState>, id: String) -> Result<(), String>
     })?;
     db.execute("DELETE FROM learnings WHERE id=?1", rusqlite::params![id])
         .map_err(|e| {
-            log::error!("[memory] delete_learning db failed: id={} error={}", id, e);
+            log::error!(
+                "[memory] delete_learning db failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
+                id,
+                e
+            );
             e.to_string()
         })?;
+    // 从知识库索引中删除
+    delete_kb_entry(&db, "learning", &id);
+    log::info!(
+        "[memory] delete_learning: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
@@ -233,20 +258,15 @@ pub fn delete_learning(state: State<AppState>, id: String) -> Result<(), String>
 #[tauri::command]
 pub fn list_decisions(state: State<AppState>) -> Result<Vec<Decision>, String> {
     let db = state.db.lock().map_err(|e| {
-        log::error!("[memory] list_decisions lock failed: error={}", e);
+        log::error!("[memory] list_decisions lock poisoned: {}", e);
         e.to_string()
     })?;
-    let mut stmt = db
-        .prepare(
-            "SELECT id, title, rationale, alternatives, source_file, status, created_at, updated_at \
-             FROM decisions ORDER BY created_at DESC",
-        )
-        .map_err(|e| {
-            log::error!("[memory] list_decisions prepare failed: error={}", e);
-            e.to_string()
-        })?;
-    let rows = stmt
-        .query_map([], |row| {
+    crate::db::query_rows(
+        &db,
+        "SELECT id, title, rationale, alternatives, source_file, status, created_at, updated_at \
+         FROM decisions ORDER BY created_at DESC",
+        [],
+        |row| {
             Ok(Decision {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -257,14 +277,8 @@ pub fn list_decisions(state: State<AppState>) -> Result<Vec<Decision>, String> {
                 created_at: row.get(6)?,
                 updated_at: row.get(7)?,
             })
-        })
-        .map_err(|e| {
-            log::error!("[memory] list_decisions query_map failed: error={}", e);
-            e.to_string()
-        })?
-        .filter_map(|r| r.ok())
-        .collect();
-    Ok(rows)
+        },
+    )
 }
 
 /// 获取单条决策记录。
@@ -314,10 +328,12 @@ pub fn create_decision(
     alternatives: Option<String>,
     source_file: Option<String>,
 ) -> Result<Decision, String> {
-    log::info!("[memory] create_decision: title={}", title);
+    let start = std::time::Instant::now();
+    log::info!("[memory] create_decision: start title={}", title);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[memory] create_decision lock failed: title={} error={}",
+            "[memory] create_decision lock failed: duration_ms={} title={} error={}",
+            start.elapsed().as_millis(),
             title,
             e
         );
@@ -335,9 +351,22 @@ pub fn create_decision(
         rusqlite::params![id, title, rationale, alternatives, source_file, status, now],
     )
     .map_err(|e| {
-        log::error!("[memory] create_decision db failed: title={} error={}", title, e);
+        log::error!(
+            "[memory] create_decision db failed: duration_ms={} title={} error={}",
+            start.elapsed().as_millis(),
+            title,
+            e
+        );
         e.to_string()
     })?;
+    // 增量更新知识库索引
+    let body = format!("{}\n{}", title, rationale);
+    upsert_kb_entry(&db, "decision", &id, &title, &body, None);
+    log::info!(
+        "[memory] create_decision: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(Decision {
         id,
         title,
@@ -361,10 +390,12 @@ pub fn update_decision(
     source_file: Option<String>,
     status: Option<String>,
 ) -> Result<(), String> {
-    log::info!("[memory] update_decision: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[memory] update_decision: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[memory] update_decision lock failed: id={} error={}",
+            "[memory] update_decision lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -381,16 +412,26 @@ pub fn update_decision(
             ("source_file", source_file.as_deref()),
             ("status", status.as_deref()),
         ],
-    )
+    )?;
+    // 增量更新知识库索引：重新读取当前行
+    sync_memory_fts(&db, "decision", &id);
+    log::info!(
+        "[memory] update_decision: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
+    Ok(())
 }
 
 /// 删除决策记录。
 #[tauri::command]
 pub fn delete_decision(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[memory] delete_decision: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[memory] delete_decision: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[memory] delete_decision lock failed: id={} error={}",
+            "[memory] delete_decision lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -398,9 +439,21 @@ pub fn delete_decision(state: State<AppState>, id: String) -> Result<(), String>
     })?;
     db.execute("DELETE FROM decisions WHERE id=?1", rusqlite::params![id])
         .map_err(|e| {
-            log::error!("[memory] delete_decision db failed: id={} error={}", id, e);
+            log::error!(
+                "[memory] delete_decision db failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
+                id,
+                e
+            );
             e.to_string()
         })?;
+    // 从知识库索引中删除
+    delete_kb_entry(&db, "decision", &id);
+    log::info!(
+        "[memory] delete_decision: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
@@ -409,21 +462,13 @@ pub fn delete_decision(state: State<AppState>, id: String) -> Result<(), String>
 /// 列出所有战略文档，按创建时间倒序。
 #[tauri::command]
 pub fn list_strategy_docs(state: State<AppState>) -> Result<Vec<StrategyDoc>, String> {
-    let db = state.db.lock().map_err(|e| {
-        log::error!("[memory] list_strategy_docs lock failed: error={}", e);
-        e.to_string()
-    })?;
-    let mut stmt = db
-        .prepare(
-            "SELECT id, title, content, category, source_file, created_at, updated_at \
-             FROM strategy_docs ORDER BY created_at DESC",
-        )
-        .map_err(|e| {
-            log::error!("[memory] list_strategy_docs prepare failed: error={}", e);
-            e.to_string()
-        })?;
-    let rows = stmt
-        .query_map([], |row| {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    crate::db::query_rows(
+        &db,
+        "SELECT id, title, content, category, source_file, created_at, updated_at \
+         FROM strategy_docs ORDER BY created_at DESC",
+        [],
+        |row| {
             Ok(StrategyDoc {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -433,14 +478,8 @@ pub fn list_strategy_docs(state: State<AppState>) -> Result<Vec<StrategyDoc>, St
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
             })
-        })
-        .map_err(|e| {
-            log::error!("[memory] list_strategy_docs query_map failed: error={}", e);
-            e.to_string()
-        })?
-        .filter_map(|r| r.ok())
-        .collect();
-    Ok(rows)
+        },
+    )
 }
 
 /// 获取单条战略文档。
@@ -497,10 +536,12 @@ pub fn create_strategy_doc(
     category: Option<String>,
     source_file: Option<String>,
 ) -> Result<StrategyDoc, String> {
-    log::info!("[memory] create_strategy_doc: title={}", title);
+    let start = std::time::Instant::now();
+    log::info!("[memory] create_strategy_doc: start title={}", title);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[memory] create_strategy_doc lock failed: title={} error={}",
+            "[memory] create_strategy_doc lock failed: duration_ms={} title={} error={}",
+            start.elapsed().as_millis(),
             title,
             e
         );
@@ -517,9 +558,22 @@ pub fn create_strategy_doc(
         rusqlite::params![id, title, content, category, source_file, now],
     )
     .map_err(|e| {
-        log::error!("[memory] create_strategy_doc db failed: title={} error={}", title, e);
+        log::error!(
+            "[memory] create_strategy_doc db failed: duration_ms={} title={} error={}",
+            start.elapsed().as_millis(),
+            title,
+            e
+        );
         e.to_string()
     })?;
+    // 增量更新知识库索引
+    let body = format!("{}\n{}", title, content);
+    upsert_kb_entry(&db, "strategy", &id, &title, &body, None);
+    log::info!(
+        "[memory] create_strategy_doc: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(StrategyDoc {
         id,
         title,
@@ -541,10 +595,12 @@ pub fn update_strategy_doc(
     category: Option<String>,
     source_file: Option<String>,
 ) -> Result<(), String> {
-    log::info!("[memory] update_strategy_doc: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[memory] update_strategy_doc: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[memory] update_strategy_doc lock failed: id={} error={}",
+            "[memory] update_strategy_doc lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -560,16 +616,26 @@ pub fn update_strategy_doc(
             ("category", category.as_deref()),
             ("source_file", source_file.as_deref()),
         ],
-    )
+    )?;
+    // 增量更新知识库索引：重新读取当前行
+    sync_memory_fts(&db, "strategy", &id);
+    log::info!(
+        "[memory] update_strategy_doc: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
+    Ok(())
 }
 
 /// 删除战略文档。
 #[tauri::command]
 pub fn delete_strategy_doc(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[memory] delete_strategy_doc: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[memory] delete_strategy_doc: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[memory] delete_strategy_doc lock failed: id={} error={}",
+            "[memory] delete_strategy_doc lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -581,12 +647,20 @@ pub fn delete_strategy_doc(state: State<AppState>, id: String) -> Result<(), Str
     )
     .map_err(|e| {
         log::error!(
-            "[memory] delete_strategy_doc db failed: id={} error={}",
+            "[memory] delete_strategy_doc db failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
         e.to_string()
     })?;
+    // 从知识库索引中删除
+    delete_kb_entry(&db, "strategy", &id);
+    log::info!(
+        "[memory] delete_strategy_doc: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
@@ -627,4 +701,26 @@ fn update_memory_row(
             e.to_string()
         })?;
     Ok(())
+}
+
+/// 重新读取记忆库行并同步 FTS 索引（用于 update 后的增量更新）。
+/// 根据 source_type 选择对应的表和字段构造 body，与 rebuild_kb_index 保持一致。
+fn sync_memory_fts(db: &Connection, source_type: &str, id: &str) {
+    let (table, body_col) = match source_type {
+        "learning" => ("learnings", "content"),
+        "decision" => ("decisions", "rationale"),
+        "strategy" => ("strategy_docs", "content"),
+        _ => return,
+    };
+    let sql = format!(
+        "SELECT title, COALESCE({}, '') FROM {} WHERE id=?1",
+        body_col, table
+    );
+    let row = db.query_row(&sql, rusqlite::params![id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    });
+    if let Ok((title, body_field)) = row {
+        let body = format!("{}\n{}", title, body_field);
+        upsert_kb_entry(db, source_type, id, &title, &body, None);
+    }
 }

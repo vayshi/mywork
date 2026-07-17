@@ -1,0 +1,428 @@
+// Agent Loop 主循环。
+//
+// 流程：
+// 1. 从 settings 读取 ai_provider_config 构造 HttpProvider
+// 2. 组装 system prompt（用户画像 + kb 检索 user_msg + skills 摘要）
+// 3. 加载历史消息（从 DB，U5 实现后启用）
+// 4. Agent Loop：
+//    a. HttpProvider.chat(messages, system, tools, on_delta)
+//    b. emit('chat-stream', text_delta) 实时输出
+//    c. 累积 tool_calls
+//    d. 若无 tool_call → 追加 assistant 消息后 break
+//    e. 工具分发：tools::dispatch(state, call) → result
+//    f. messages.push(assistant_with_tool_calls)
+//    g. messages.push(tool_result)
+//    h. max_iterations 检查
+// 5. 若 HTTP 不可用，回退到 CLI Provider 单次 execute
+
+use crate::adapter::{first_available_provider, HttpProtocol, HttpProvider, HttpProviderConfig};
+use crate::agent::tools;
+use crate::agent::types::{Message, StreamEvent};
+use crate::commands::knowledge::search_kb_impl;
+use crate::db::AppState;
+use rusqlite::params;
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Agent Loop 最大迭代次数（防止死循环）。
+const MAX_ITERATIONS: usize = 8;
+
+/// settings 表中存储 provider 配置的 key。
+const PROVIDER_CONFIG_KEY: &str = "ai_provider_config";
+
+/// Agent Loop 入口。
+///
+/// 优先走 HTTP API + Agent Loop；若 HTTP 配置不可用，回退到 CLI Provider。
+pub async fn run(app: &AppHandle, user_msg: &str) -> Result<(), String> {
+    log::info!("[agent] loop run: start msg_len={}", user_msg.len());
+    let state = app.state::<AppState>();
+
+    // 尝试读取 HTTP 配置
+    let http_config = read_http_config(&state);
+
+    if let Some(cfg) = http_config {
+        // 走 Agent Loop
+        run_agent_loop(app, &state, &cfg, user_msg).await
+    } else {
+        // 回退到 CLI Provider
+        run_cli_fallback(app, user_msg).await
+    }
+}
+
+/// 从 settings 表读取 HTTP Provider 配置。
+///
+/// 返回 None 的情况：
+/// - 无 ai_provider_config 记录
+/// - api_key 或 model 为空
+/// - protocol 字段无法识别
+fn read_http_config(state: &AppState) -> Option<HttpProviderConfig> {
+    let db = state.db.lock().ok()?;
+    let json: String = db
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            params![PROVIDER_CONFIG_KEY],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if json.is_empty() {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    struct RawConfig {
+        provider: String,
+        api_key: String,
+        model: String,
+        base_url: String,
+    }
+    let raw: RawConfig = serde_json::from_str(&json).ok()?;
+    if raw.api_key.is_empty() || raw.model.is_empty() {
+        return None;
+    }
+    // 通过 provider id 查找 preset 获取 protocol
+    let protocol = crate::adapter::list_provider_presets()
+        .into_iter()
+        .find(|p| p.id == raw.provider)
+        .and_then(|p| HttpProtocol::from_str(&p.protocol))?;
+    let base_url = if raw.base_url.is_empty() {
+        // 用 preset 的默认 base_url
+        crate::adapter::list_provider_presets()
+            .into_iter()
+            .find(|p| p.id == raw.provider)
+            .map(|p| p.base_url)
+            .unwrap_or_default()
+    } else {
+        raw.base_url
+    };
+    Some(HttpProviderConfig {
+        provider_id: raw.provider,
+        protocol,
+        api_key: raw.api_key,
+        model: raw.model,
+        base_url,
+    })
+}
+
+/// 加载历史消息的最大条数（避免上下文爆炸）。
+const MAX_HISTORY_MESSAGES: i64 = 50;
+
+/// 执行 Agent Loop 主循环。
+async fn run_agent_loop(
+    app: &AppHandle,
+    state: &AppState,
+    cfg: &HttpProviderConfig,
+    user_msg: &str,
+) -> Result<(), String> {
+    let provider = HttpProvider::new(cfg.clone())?;
+    let display_name = format!("{} ({})", cfg.provider_id, cfg.model);
+
+    // 1. 组装 system prompt
+    let kb_hits = search_kb_impl(state, user_msg.to_string(), Some(5)).unwrap_or_default();
+    let system = build_system_prompt(&kb_hits);
+
+    // 2. 加载历史消息 + 追加当前 user 消息
+    // 单次加载历史消息，避免重复查询带来的 race condition（R5）
+    let mut messages: Vec<Message> = {
+        let db = state.db.lock().map_err(|e| {
+            log::error!("[agent] run_agent_loop db lock failed: error={}", e);
+            e.to_string()
+        })?;
+        crate::commands::chat::load_recent_messages(&db, MAX_HISTORY_MESSAGES)
+    };
+    let history_len = messages.len();
+    messages.push(Message::user(user_msg));
+
+    // 3. emit "Thinking" 提示
+    emit_text(app, &format!("Thinking ({}...)", display_name)).await?;
+
+    // 4. Agent Loop
+    let tools_spec = tools::list_tools();
+    let mut iter = 0;
+    loop {
+        iter += 1;
+        if iter > MAX_ITERATIONS {
+            log::warn!("[agent] loop reached max_iterations={}", MAX_ITERATIONS);
+            emit_text(app, &format!("\n[达到最大迭代次数 {}]", MAX_ITERATIONS)).await?;
+            break;
+        }
+
+        log::info!("[agent] loop iteration: {}", iter);
+        let (text, tool_calls) = provider
+            .chat(&messages, &system, &tools_spec, &|ev| match ev {
+                StreamEvent::TextDelta(t) => {
+                    let _ = app.emit("chat-stream", t);
+                }
+                StreamEvent::ToolCallDelta(fragment) => {
+                    log::debug!("[agent] tool call delta: {} bytes", fragment.len());
+                }
+                StreamEvent::Done => {}
+            })
+            .await?;
+
+        if tool_calls.is_empty() {
+            // 无工具调用，追加最终 assistant 消息并退出
+            messages.push(Message::assistant(&text));
+            log::info!(
+                "[agent] loop done: iterations={} final_text_len={}",
+                iter,
+                text.len()
+            );
+            break;
+        }
+
+        // 有工具调用，追加 assistant 消息（含 tool_calls）
+        messages.push(Message::assistant_with_tool_calls(
+            &text,
+            tool_calls.clone(),
+        ));
+
+        // 分发每个工具调用（同步执行，DB 查询不阻塞 tokio runtime 过久）
+        for call in &tool_calls {
+            log::info!("[agent] dispatching tool: name={}", call.name);
+            // emit 工具调用提示
+            emit_text(app, &format!("\n[调用工具: {}]", call.name)).await?;
+            match tools::dispatch(state, call).await {
+                Ok(result) => {
+                    log::info!(
+                        "[agent] tool success: name={} result_len={}",
+                        call.name,
+                        result.len()
+                    );
+                    messages.push(Message::tool_result(&call.id, &result, &call.name));
+                }
+                Err(e) => {
+                    log::error!("[agent] tool failed: name={} error={}", call.name, e);
+                    // 使用 serde_json 构造错误负载，避免手工转义导致的 JSON 损坏（R7）
+                    let err_payload = serde_json::json!({ "error": e }).to_string();
+                    messages.push(Message::tool_result(&call.id, &err_payload, &call.name));
+                }
+            }
+        }
+        // 继续循环，让 LLM 基于工具结果继续生成
+    }
+
+    // 5. 持久化本次新增的消息（跳过历史部分）
+    let new_messages = &messages[history_len..];
+    if let Ok(mut db) = state.db.lock() {
+        crate::commands::chat::save_messages(&mut db, new_messages);
+    } else {
+        log::warn!("[agent] failed to lock db for saving messages");
+    }
+    log::info!(
+        "[agent] loop complete: total_messages={} new_messages={}",
+        messages.len(),
+        new_messages.len()
+    );
+    Ok(())
+}
+
+/// 回退到 CLI Provider 的单次调用。
+///
+/// 优先读 `active_provider` settings 选择用户指定的 CLI Provider；
+/// 若未设置或不可用，回退到 `first_available_provider()`。
+async fn run_cli_fallback(app: &AppHandle, user_msg: &str) -> Result<(), String> {
+    let provider = {
+        let state = app.state::<AppState>();
+        let db = state.db.lock().ok();
+        let active_name = db
+            .as_ref()
+            .and_then(|conn| {
+                crate::db::get_setting_sync(conn, "active_provider")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_default();
+        if !active_name.is_empty() {
+            // 在 build_providers 中查找匹配的 provider
+            crate::adapter::build_providers()
+                .into_iter()
+                .find(|p| p.name().to_lowercase() == active_name.to_lowercase() && p.is_available())
+        } else {
+            None
+        }
+    }
+    .or_else(first_available_provider);
+
+    if let Some(provider) = provider {
+        log::info!("[agent] cli fallback: provider={}", provider.display_name());
+        emit_text(app, &format!("Thinking ({}...)", provider.display_name())).await?;
+        let a = app.clone();
+        let msg = user_msg.to_string();
+        tokio::task::spawn_blocking(move || {
+            let _ = provider.execute(&msg, &|line| {
+                let _ = a.emit("chat-stream", line);
+            });
+        })
+        .await
+        .map_err(|e| format!("{}", e))?;
+    } else {
+        log::warn!("[agent] no provider available");
+        emit_text(
+            app,
+            "未配置 AI。请在设置页配置 API Key，或安装 claude/codex/gemini CLI。",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// 组装 system prompt。
+///
+/// 包含：
+/// - 角色定位（Personal OS 助手）
+/// - 知识库检索结果（top 5）
+/// - 工具使用指引
+fn build_system_prompt(kb_hits: &[crate::commands::knowledge::KbHit]) -> String {
+    let mut prompt = String::new();
+    prompt.push_str("你是 Personal OS 的应用内助手。用户通过对话与本地工作区交互。\n\n");
+    prompt.push_str("你可以调用工具查询用户的项目、任务、技能、决策和知识库。\n");
+    prompt.push_str("当需要具体数据时，优先调用工具而非凭空猜测。\n\n");
+
+    if !kb_hits.is_empty() {
+        prompt.push_str("## 相关知识库条目（来自用户工作区）\n\n");
+        for (i, hit) in kb_hits.iter().enumerate() {
+            prompt.push_str(&format!(
+                "### {}. [{}] {}\n{}\n\n",
+                i + 1,
+                hit.source_type,
+                hit.title,
+                hit.snippet
+            ));
+        }
+    }
+
+    prompt
+}
+
+/// 流式输出文本到前端（逐行 emit，带小延迟以便 UI 渲染）。
+async fn emit_text(app: &AppHandle, text: &str) -> Result<(), String> {
+    for line in text.lines() {
+        app.emit("chat-stream", line.to_string()).map_err(|e| {
+            log::error!("[agent] emit_text failed: error={}", e);
+            e.to_string()
+        })?;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::knowledge::KbHit;
+    use crate::db::{init_database, AppState};
+    use rusqlite::Connection;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Mutex;
+    use tokio::sync::Notify;
+
+    fn test_state() -> AppState {
+        let conn = Connection::open_in_memory().unwrap();
+        init_database(&conn).unwrap();
+        AppState {
+            db: Mutex::new(conn),
+            sentinel_dirty: std::sync::Arc::new(AtomicBool::new(false)),
+            sentinel_notify: std::sync::Arc::new(Notify::new()),
+            sentinel_enabled: std::sync::Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn test_build_system_prompt_empty_hits() {
+        let prompt = build_system_prompt(&[]);
+        assert!(prompt.contains("Personal OS"));
+        assert!(prompt.contains("工具"));
+        // 无 kb_hits 时不应包含「相关知识库条目」
+        assert!(!prompt.contains("相关知识库条目"));
+    }
+
+    #[test]
+    fn test_build_system_prompt_with_hits() {
+        let hits = vec![KbHit {
+            source_type: "project".into(),
+            source_id: "p1".into(),
+            title: "量子计算项目".into(),
+            snippet: "研究量子算法".into(),
+            project_id: None,
+        }];
+        let prompt = build_system_prompt(&hits);
+        assert!(prompt.contains("相关知识库条目"));
+        assert!(prompt.contains("量子计算项目"));
+        assert!(prompt.contains("研究量子算法"));
+    }
+
+    #[test]
+    fn test_read_http_config_empty() {
+        let state = test_state();
+        let config = read_http_config(&state);
+        assert!(config.is_none());
+    }
+
+    #[test]
+    fn test_read_http_config_with_valid() {
+        let state = test_state();
+        {
+            let db = state.db.lock().unwrap();
+            let config = serde_json::json!({
+                "provider": "openai",
+                "api_key": "sk-test",
+                "model": "gpt-5.5",
+                "base_url": ""
+            });
+            db.execute(
+                "INSERT INTO settings (key, value) VALUES ('ai_provider_config', ?1)",
+                params![config.to_string()],
+            )
+            .unwrap();
+        }
+        let config = read_http_config(&state);
+        assert!(config.is_some());
+        let cfg = config.unwrap();
+        assert_eq!(cfg.provider_id, "openai");
+        assert_eq!(cfg.api_key, "sk-test");
+        assert_eq!(cfg.model, "gpt-5.5");
+        assert_eq!(cfg.protocol, HttpProtocol::Openai);
+        // base_url 为空时应回退到 preset 默认值
+        assert!(!cfg.base_url.is_empty());
+    }
+
+    #[test]
+    fn test_read_http_config_missing_api_key() {
+        let state = test_state();
+        {
+            let db = state.db.lock().unwrap();
+            let config = serde_json::json!({
+                "provider": "openai",
+                "api_key": "",
+                "model": "gpt-5.5",
+                "base_url": ""
+            });
+            db.execute(
+                "INSERT INTO settings (key, value) VALUES ('ai_provider_config', ?1)",
+                params![config.to_string()],
+            )
+            .unwrap();
+        }
+        let config = read_http_config(&state);
+        assert!(config.is_none());
+    }
+
+    #[test]
+    fn test_read_http_config_unknown_provider() {
+        let state = test_state();
+        {
+            let db = state.db.lock().unwrap();
+            let config = serde_json::json!({
+                "provider": "unknown_vendor",
+                "api_key": "key",
+                "model": "model",
+                "base_url": "https://example.com"
+            });
+            db.execute(
+                "INSERT INTO settings (key, value) VALUES ('ai_provider_config', ?1)",
+                params![config.to_string()],
+            )
+            .unwrap();
+        }
+        let config = read_http_config(&state);
+        assert!(config.is_none());
+    }
+}

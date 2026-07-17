@@ -251,7 +251,7 @@ pub fn get_dashboard_cards(
     })?;
     let mut stmt = db
         .prepare(
-            "SELECT id, section_id, card_type, content, source_task_id, gcol, grow, sort_order
+            "SELECT id, section_id, card_type, content, source_task_id, source_project_id, gcol, grow, sort_order
              FROM dashboard_cards WHERE section_id=?1 ORDER BY sort_order",
         )
         .map_err(|e| {
@@ -270,9 +270,10 @@ pub fn get_dashboard_cards(
                 card_type: row.get(2)?,
                 content: row.get(3)?,
                 source_task_id: row.get(4)?,
-                gcol: row.get(5)?,
-                grow: row.get(6)?,
-                sort_order: row.get(7)?,
+                source_project_id: row.get(5)?,
+                gcol: row.get(6)?,
+                grow: row.get(7)?,
+                sort_order: row.get(8)?,
             })
         })
         .map_err(|e| {
@@ -289,6 +290,7 @@ pub fn get_dashboard_cards(
 }
 
 /// 创建卡片，content 为 JSON 字符串，sort_order 自动取末尾 +1。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn create_dashboard_card(
     state: State<AppState>,
@@ -296,13 +298,15 @@ pub fn create_dashboard_card(
     card_type: String,
     content: String,
     source_task_id: Option<String>,
+    source_project_id: Option<String>,
     gcol: Option<i32>,
     grow: Option<i32>,
 ) -> Result<DashboardCard, String> {
     log::info!(
-        "[dashboard] create_dashboard_card: section_id={} card_type={}",
+        "[dashboard] create_dashboard_card: section_id={} card_type={} source_project_id={}",
         section_id,
-        card_type
+        card_type,
+        source_project_id.as_deref().unwrap_or("")
     );
     let db = state.db.lock().map_err(|e| {
         log::error!(
@@ -314,6 +318,7 @@ pub fn create_dashboard_card(
     })?;
     let id = new_id();
     let task_id = source_task_id.unwrap_or_default();
+    let proj_id = source_project_id.unwrap_or_default();
     let col = gcol.unwrap_or(1);
     let row = grow.unwrap_or(1);
     let next_order: i32 = db
@@ -324,9 +329,9 @@ pub fn create_dashboard_card(
         )
         .unwrap_or(0);
     db.execute(
-        "INSERT INTO dashboard_cards (id, section_id, card_type, content, source_task_id, gcol, grow, sort_order)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        rusqlite::params![id, section_id, card_type, content, task_id, col, row, next_order],
+        "INSERT INTO dashboard_cards (id, section_id, card_type, content, source_task_id, source_project_id, gcol, grow, sort_order)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        rusqlite::params![id, section_id, card_type, content, task_id, proj_id, col, row, next_order],
     )
     .map_err(|e| {
         log::error!("[dashboard] create_dashboard_card db failed: section_id={} error={}", section_id, e);
@@ -338,6 +343,7 @@ pub fn create_dashboard_card(
         card_type,
         content,
         source_task_id: task_id,
+        source_project_id: proj_id,
         gcol: col,
         grow: row,
         sort_order: next_order,
@@ -345,6 +351,7 @@ pub fn create_dashboard_card(
 }
 
 /// 更新卡片可变字段（仅更新提供的字段）。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn update_dashboard_card(
     state: State<AppState>,
@@ -352,6 +359,7 @@ pub fn update_dashboard_card(
     card_type: Option<String>,
     content: Option<String>,
     source_task_id: Option<String>,
+    source_project_id: Option<String>,
     gcol: Option<i32>,
     grow: Option<i32>,
 ) -> Result<(), String> {
@@ -400,6 +408,20 @@ pub fn update_dashboard_card(
         .map_err(|e| {
             log::error!(
                 "[dashboard] update_dashboard_card update source_task_id failed: id={} error={}",
+                id,
+                e
+            );
+            e.to_string()
+        })?;
+    }
+    if let Some(pid) = source_project_id {
+        db.execute(
+            "UPDATE dashboard_cards SET source_project_id=?1 WHERE id=?2",
+            rusqlite::params![pid, id],
+        )
+        .map_err(|e| {
+            log::error!(
+                "[dashboard] update_dashboard_card update source_project_id failed: id={} error={}",
                 id,
                 e
             );
@@ -883,6 +905,96 @@ pub fn get_dashboard_week_tasks(state: State<AppState>) -> Result<Vec<WeekTaskIt
         .map_err(|e| {
             log::error!(
                 "[dashboard] get_dashboard_week_tasks query_map failed: error={}",
+                e
+            );
+            e.to_string()
+        })?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(rows)
+}
+
+/// 项目近 N 天到期未完成子任务条目（用于项目工作区卡片）。
+#[derive(Debug, Serialize)]
+pub struct ProjectRecentSub {
+    pub id: String,
+    pub title: String,
+    pub due_date: String,
+    pub status: String,
+    pub priority: String,
+    pub main_id: String,
+    pub main_title: String,
+    pub project_id: String,
+    pub project_title: String,
+}
+
+/// 查询指定项目下 due_date 在 [today, today+days-1] 区间、未完成的子任务。
+/// 按项目→主任务→子任务 JOIN 一次取回，按 due_date 升序。
+#[tauri::command]
+pub fn get_project_recent_subs(
+    state: State<AppState>,
+    project_id: String,
+    days: Option<i32>,
+) -> Result<Vec<ProjectRecentSub>, String> {
+    let n = days.unwrap_or(3).max(1);
+    log::info!(
+        "[dashboard] get_project_recent_subs: project_id={} days={}",
+        project_id,
+        n
+    );
+    let db = state.db.lock().map_err(|e| {
+        log::error!(
+            "[dashboard] get_project_recent_subs lock failed: project_id={} error={}",
+            project_id,
+            e
+        );
+        e.to_string()
+    })?;
+    let today = chrono::Local::now().date_naive();
+    let start = today.format("%Y-%m-%d").to_string();
+    let end = (today + chrono::Duration::days(n as i64 - 1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let mut stmt = db
+        .prepare(
+            "SELECT s.id, s.title, s.due_date, s.status, s.priority,
+                    m.id, m.title, p.id, p.title
+             FROM task_subs s
+             JOIN task_mains m ON s.main_id = m.id
+             JOIN task_phases ph ON m.phase_id = ph.id
+             JOIN projects p ON ph.project_id = p.id
+             WHERE p.id = ?1
+               AND s.due_date != ''
+               AND substr(s.due_date, 1, 10) BETWEEN ?2 AND ?3
+               AND s.completed = 0
+             ORDER BY s.due_date ASC",
+        )
+        .map_err(|e| {
+            log::error!(
+                "[dashboard] get_project_recent_subs prepare failed: project_id={} error={}",
+                project_id,
+                e
+            );
+            e.to_string()
+        })?;
+    let rows = stmt
+        .query_map(rusqlite::params![project_id, start, end], |row| {
+            Ok(ProjectRecentSub {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                due_date: row.get(2)?,
+                status: row.get(3)?,
+                priority: row.get(4)?,
+                main_id: row.get(5)?,
+                main_title: row.get(6)?,
+                project_id: row.get(7)?,
+                project_title: row.get(8)?,
+            })
+        })
+        .map_err(|e| {
+            log::error!(
+                "[dashboard] get_project_recent_subs query_map failed: project_id={} error={}",
+                project_id,
                 e
             );
             e.to_string()

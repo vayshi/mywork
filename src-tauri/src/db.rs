@@ -43,6 +43,26 @@ pub fn get_setting_sync(conn: &Connection, key: &str) -> Result<String, rusqlite
     })
 }
 
+/// 执行参数化查询并将结果映射为 Vec<T>，封装 prepare/query_map/filter_map/collect 样板。
+/// 调用方仍需自行 lock db，此函数仅减少查询映射的重复代码。
+pub fn query_rows<T, P>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+    mapper: impl Fn(&rusqlite::Row) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, String>
+where
+    P: rusqlite::Params,
+{
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params, mapper)
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(rows)
+}
+
 pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
     log::info!("[db] init_database: starting schema setup");
     conn.execute_batch(
@@ -135,6 +155,20 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
         CREATE INDEX IF NOT EXISTS idx_skills_category ON skills(category);
         CREATE INDEX IF NOT EXISTS idx_skill_categories_sort ON skill_categories(sort_order);
 
+        -- ── SOPs：Skill 的操作化拆解，支持手工创建与 AI 逆向生成 ──
+        CREATE TABLE IF NOT EXISTS sops (
+            id TEXT PRIMARY KEY,
+            skill_id TEXT REFERENCES skills(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            content TEXT DEFAULT '',
+            source TEXT DEFAULT 'manual',  -- manual | ai_decomposed
+            sort_order INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sops_skill_id ON sops(skill_id);
+
         CREATE TABLE IF NOT EXISTS bookmarks (
             id TEXT PRIMARY KEY,
             category TEXT DEFAULT '',
@@ -226,6 +260,15 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
             dismissed INTEGER DEFAULT 0
         );
 
+        -- AI 综合研判报告（档C：识别风险+产出建议+可采纳）。单例行（id=1）整体替换。
+        CREATE TABLE IF NOT EXISTS sentinel_reports (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            summary TEXT DEFAULT '',
+            briefs_json TEXT DEFAULT '[]',
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        );
+
+
         -- ── FTS5 知识库（P1-4 本地全文检索）──
         CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(
             source_type,   -- 'project' | 'task' | 'note' | 'skill' | 'learning' | 'decision' | 'strategy'
@@ -267,6 +310,21 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
             created_at TEXT DEFAULT (datetime('now')),
             updated_at TEXT DEFAULT (datetime('now'))
         );
+
+        -- ── 对话历史持久化（U5）──
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id TEXT PRIMARY KEY,
+            role TEXT NOT NULL,               -- user | assistant | tool
+            content TEXT DEFAULT '',
+            tool_calls TEXT DEFAULT '[]',    -- JSON 数组（assistant 消息的工具调用）
+            tool_call_id TEXT DEFAULT '',    -- tool 消息关联的 tool_call id
+            tool_name TEXT DEFAULT '',       -- tool 消息对应的工具名（用于 Gemini functionResponse.name）
+            seq INTEGER NOT NULL DEFAULT 0,  -- 单调递增序列号，避免同时间戳排序不确定
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(created_at);
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_seq ON chat_messages(seq);
 
         CREATE INDEX IF NOT EXISTS idx_learnings_created ON learnings(created_at);
         CREATE INDEX IF NOT EXISTS idx_decisions_status ON decisions(status);
@@ -311,6 +369,21 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
     ensure_memory_schema(conn).map_err(|e| {
         log::error!(
             "[db] init_database failed: error=ensure_memory_schema: {}",
+            e
+        );
+        e
+    })?;
+    // ── SOP schema 容错迁移 ──
+    log::info!("[db] schema: running migration ensure_sops_schema");
+    ensure_sops_schema(conn).map_err(|e| {
+        log::error!("[db] init_database failed: error=ensure_sops_schema: {}", e);
+        e
+    })?;
+    // ── chat_messages 容错迁移：补 tool_name / seq 列 ──
+    log::info!("[db] schema: running migration ensure_chat_messages_schema");
+    ensure_chat_messages_schema(conn).map_err(|e| {
+        log::error!(
+            "[db] init_database failed: error=ensure_chat_messages_schema: {}",
             e
         );
         e
@@ -438,6 +511,33 @@ pub fn ensure_dashboard_schema(conn: &Connection) -> Result<(), rusqlite::Error>
 /// learnings/decisions/strategy_docs 三表及其索引已在 init_database 中创建，
 /// 此处不再重复 CREATE TABLE（冗余 IO）；保留函数以便后续追加 ALTER TABLE 迁移。
 pub fn ensure_memory_schema(_conn: &Connection) -> Result<(), rusqlite::Error> {
+    Ok(())
+}
+
+/// SOP schema 容错迁移：为已存在的数据库补 sops 表及索引。
+pub fn ensure_sops_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sops (
+            id TEXT PRIMARY KEY,
+            skill_id TEXT REFERENCES skills(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            content TEXT DEFAULT '',
+            source TEXT DEFAULT 'manual',
+            sort_order INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now')),
+            updated_at TEXT DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_sops_skill_id ON sops(skill_id);",
+    )
+}
+
+/// chat_messages 容错迁移：为已存在的旧表补充 tool_name / seq 列。
+/// 同时补建 seq 索引。CREATE TABLE IF NOT EXISTS 不会更新旧表，故需显式 ALTER。
+/// 迁移后旧消息的 tool_name 默认空串、seq 默认 0；新消息由 save_messages 显式递增 seq。
+pub fn ensure_chat_messages_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    add_column_if_missing(conn, "chat_messages", "tool_name", "TEXT DEFAULT ''")?;
+    add_column_if_missing(conn, "chat_messages", "seq", "INTEGER NOT NULL DEFAULT 0")?;
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_chat_messages_seq ON chat_messages(seq);")?;
     Ok(())
 }
 

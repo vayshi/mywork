@@ -115,6 +115,18 @@ pub struct SkillCategory {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Sop {
+    pub id: String,
+    pub skill_id: Option<String>,
+    pub title: String,
+    pub content: String,
+    pub source: String,
+    pub sort_order: i32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Bookmark {
     pub id: String,
     pub category: String,
@@ -166,6 +178,7 @@ pub struct DashboardCard {
     pub card_type: String, // memo | todo | projects | notes
     pub content: String,   // JSON string
     pub source_task_id: String,
+    pub source_project_id: String, // projects 卡片绑定的项目 ID
     pub gcol: i32,
     pub grow: i32,
     pub sort_order: i32,

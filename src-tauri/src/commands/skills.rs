@@ -1,7 +1,8 @@
 // Skill Tauri commands: CRUD, directory scan, and category management.
 
-use super::{now_str, Skill, SkillCategory};
+use super::{now_str, Skill, SkillCategory, Sop};
 use crate::adapter::first_available_provider;
+use crate::commands::knowledge::upsert_kb_entry;
 use crate::db::AppState;
 use tauri::State;
 
@@ -59,15 +60,34 @@ pub fn upsert_skill(
     tags: String,
     file_path: String,
 ) -> Result<(), String> {
-    log::info!("[skills] upsert_skill: id={} title={}", id, title);
+    let start = std::time::Instant::now();
+    log::info!("[skills] upsert_skill: start id={} title={}", id, title);
     let db = state.db.lock().map_err(|e| {
-        log::error!("[skills] upsert_skill lock failed: id={} error={}", id, e);
+        log::error!(
+            "[skills] upsert_skill lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
+            id,
+            e
+        );
         e.to_string()
     })?;
     db.execute("INSERT INTO skills (id, title, excerpt, tags, file_path, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO UPDATE SET title=?2, excerpt=?3, tags=?4, updated_at=?6", rusqlite::params![id, title, excerpt, tags, file_path, now_str()]).map_err(|e| {
-        log::error!("[skills] upsert_skill db failed: id={} error={}", id, e);
+        log::error!(
+            "[skills] upsert_skill db failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
+            id,
+            e
+        );
         e.to_string()
     })?;
+    // 增量更新知识库索引：title 为标题，excerpt 为正文
+    upsert_kb_entry(&db, "skill", &id, &title, &excerpt, None);
+    log::info!(
+        "[skills] upsert_skill: done duration_ms={} id={} title={}",
+        start.elapsed().as_millis(),
+        id,
+        title
+    );
     Ok(())
 }
 
@@ -190,13 +210,15 @@ pub fn create_skill_category(
     name: String,
     color: String,
 ) -> Result<SkillCategory, String> {
+    let start = std::time::Instant::now();
     if name.trim().is_empty() {
         return Err("分类名称不能为空".to_string());
     }
-    log::info!("[skills] create_skill_category: name={}", name);
+    log::info!("[skills] create_skill_category: start name={}", name);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[skills] create_skill_category lock failed: name={} error={}",
+            "[skills] create_skill_category lock failed: duration_ms={} name={} error={}",
+            start.elapsed().as_millis(),
             name,
             e
         );
@@ -212,12 +234,18 @@ pub fn create_skill_category(
     )
     .map_err(|e| {
         log::error!(
-            "[skills] create_skill_category db failed: name={} error={}",
+            "[skills] create_skill_category db failed: duration_ms={} name={} error={}",
+            start.elapsed().as_millis(),
             name,
             e
         );
         e.to_string()
     })?;
+    log::info!(
+        "[skills] create_skill_category: done duration_ms={} name={}",
+        start.elapsed().as_millis(),
+        name
+    );
     Ok(SkillCategory {
         id,
         name: name.trim().to_string(),
@@ -234,13 +262,15 @@ pub fn update_skill_category(
     name: Option<String>,
     color: Option<String>,
 ) -> Result<(), String> {
+    let start = std::time::Instant::now();
     if id == "_uncategorized" && name.is_some() {
         return Err("「未分类」不可重命名".to_string());
     }
-    log::info!("[skills] update_skill_category: id={}", id);
+    log::info!("[skills] update_skill_category: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[skills] update_skill_category lock failed: id={} error={}",
+            "[skills] update_skill_category lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -256,7 +286,8 @@ pub fn update_skill_category(
         )
         .map_err(|e| {
             log::error!(
-                "[skills] update_skill_category update name failed: id={} error={}",
+                "[skills] update_skill_category update name failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -270,26 +301,34 @@ pub fn update_skill_category(
         )
         .map_err(|e| {
             log::error!(
-                "[skills] update_skill_category update color failed: id={} error={}",
+                "[skills] update_skill_category update color failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
             e.to_string()
         })?;
     }
+    log::info!(
+        "[skills] update_skill_category: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
 /// 删除分类。旗下 skill 归入「未分类」。「未分类」不可删除。
 #[tauri::command]
 pub fn delete_skill_category(state: State<AppState>, id: String) -> Result<(), String> {
+    let start = std::time::Instant::now();
     if id == "_uncategorized" {
         return Err("「未分类」不可删除".to_string());
     }
-    log::info!("[skills] delete_skill_category: id={}", id);
+    log::info!("[skills] delete_skill_category: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[skills] delete_skill_category lock failed: id={} error={}",
+            "[skills] delete_skill_category lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -301,7 +340,8 @@ pub fn delete_skill_category(state: State<AppState>, id: String) -> Result<(), S
     )
     .map_err(|e| {
         log::error!(
-            "[skills] delete_skill_category update skills failed: id={} error={}",
+            "[skills] delete_skill_category update skills failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -313,12 +353,18 @@ pub fn delete_skill_category(state: State<AppState>, id: String) -> Result<(), S
     )
     .map_err(|e| {
         log::error!(
-            "[skills] delete_skill_category delete failed: id={} error={}",
+            "[skills] delete_skill_category delete failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
         e.to_string()
     })?;
+    log::info!(
+        "[skills] delete_skill_category: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
@@ -330,14 +376,16 @@ pub fn move_skill_category(
     new_category_id: String,
     new_sort_order: i32,
 ) -> Result<(), String> {
+    let start = std::time::Instant::now();
     log::info!(
-        "[skills] move_skill_category: skill_id={} new_category_id={}",
+        "[skills] move_skill_category: start skill_id={} new_category_id={}",
         skill_id,
         new_category_id
     );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[skills] move_skill_category lock failed: skill_id={} error={}",
+            "[skills] move_skill_category lock failed: duration_ms={} skill_id={} error={}",
+            start.elapsed().as_millis(),
             skill_id,
             e
         );
@@ -349,21 +397,35 @@ pub fn move_skill_category(
     )
     .map_err(|e| {
         log::error!(
-            "[skills] move_skill_category db failed: skill_id={} error={}",
+            "[skills] move_skill_category db failed: duration_ms={} skill_id={} error={}",
+            start.elapsed().as_millis(),
             skill_id,
             e
         );
         e.to_string()
     })?;
+    log::info!(
+        "[skills] move_skill_category: done duration_ms={} skill_id={}",
+        start.elapsed().as_millis(),
+        skill_id
+    );
     Ok(())
 }
 
 /// 批量重排分类顺序。传入按新顺序排列的 id 数组。
 #[tauri::command]
 pub fn reorder_skill_categories(state: State<AppState>, ids: Vec<String>) -> Result<(), String> {
-    log::info!("[skills] reorder_skill_categories: count={}", ids.len());
+    let start = std::time::Instant::now();
+    log::info!(
+        "[skills] reorder_skill_categories: start count={}",
+        ids.len()
+    );
     let db = state.db.lock().map_err(|e| {
-        log::error!("[skills] reorder_skill_categories lock failed: error={}", e);
+        log::error!(
+            "[skills] reorder_skill_categories lock failed: duration_ms={} error={}",
+            start.elapsed().as_millis(),
+            e
+        );
         e.to_string()
     })?;
     for (i, id) in ids.iter().enumerate() {
@@ -377,13 +439,77 @@ pub fn reorder_skill_categories(state: State<AppState>, ids: Vec<String>) -> Res
         )
         .map_err(|e| {
             log::error!(
-                "[skills] reorder_skill_categories update failed: id={} error={}",
+                "[skills] reorder_skill_categories update failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
             e.to_string()
         })?;
     }
+    log::info!(
+        "[skills] reorder_skill_categories: done duration_ms={} count={}",
+        start.elapsed().as_millis(),
+        ids.len()
+    );
+    Ok(())
+}
+
+/// 批量重排指定分类下的 skill 顺序。
+/// 传入按新顺序排列的 skill id 数组，按数组索引写 sort_order。
+#[tauri::command]
+pub fn reorder_skills_in_category(
+    state: State<AppState>,
+    category_id: String,
+    skill_ids: Vec<String>,
+) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    log::info!(
+        "[skills] reorder_skills_in_category: start category_id={} count={}",
+        category_id,
+        skill_ids.len()
+    );
+    let db = state.db.lock().map_err(|e| {
+        log::error!(
+            "[skills] reorder_skills_in_category lock failed: duration_ms={} error={}",
+            start.elapsed().as_millis(),
+            e
+        );
+        e.to_string()
+    })?;
+    let tx = db.unchecked_transaction().map_err(|e| {
+        log::error!(
+            "[skills] reorder_skills_in_category begin tx failed: error={}",
+            e
+        );
+        e.to_string()
+    })?;
+    for (i, id) in skill_ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE skills SET category=?1, sort_order=?2 WHERE id=?3",
+            rusqlite::params![category_id, i as i32, id],
+        )
+        .map_err(|e| {
+            log::error!(
+                "[skills] reorder_skills_in_category update failed: id={} error={}",
+                id,
+                e
+            );
+            e.to_string()
+        })?;
+    }
+    tx.commit().map_err(|e| {
+        log::error!(
+            "[skills] reorder_skills_in_category commit failed: error={}",
+            e
+        );
+        e.to_string()
+    })?;
+    log::info!(
+        "[skills] reorder_skills_in_category: done duration_ms={} count={}",
+        start.elapsed().as_millis(),
+        skill_ids.len()
+    );
     Ok(())
 }
 
@@ -396,10 +522,15 @@ pub fn scan_skills_directory(
     state: State<AppState>,
     dir_path: String,
 ) -> Result<Vec<Skill>, String> {
-    log::info!("[skills] scan_skills_directory: dir_path={}", dir_path);
+    let start = std::time::Instant::now();
+    log::info!(
+        "[skills] scan_skills_directory: start dir_path={}",
+        dir_path
+    );
     let allowed_roots = crate::fs::get_allowed_roots(&state).map_err(|e| {
         log::error!(
-            "[skills] scan_skills_directory get_allowed_roots failed: dir_path={} error={}",
+            "[skills] scan_skills_directory get_allowed_roots failed: duration_ms={} dir_path={} error={}",
+            start.elapsed().as_millis(),
             dir_path,
             e
         );
@@ -407,7 +538,8 @@ pub fn scan_skills_directory(
     })?;
     let safe = crate::fs::validate_path_any_root(&dir_path, &allowed_roots).map_err(|e| {
         log::error!(
-            "[skills] scan_skills_directory validate_path_any_root failed: dir_path={} error={}",
+            "[skills] scan_skills_directory validate_path_any_root failed: duration_ms={} dir_path={} error={}",
+            start.elapsed().as_millis(),
             dir_path,
             e
         );
@@ -419,12 +551,17 @@ pub fn scan_skills_directory(
     // 兜底：确保 schema 已迁移
     {
         let db = state.db.lock().map_err(|e| {
-            log::error!("[skills] scan_skills_directory lock failed: error={}", e);
+            log::error!(
+                "[skills] scan_skills_directory lock failed: duration_ms={} error={}",
+                start.elapsed().as_millis(),
+                e
+            );
             e.to_string()
         })?;
         crate::db::ensure_skills_schema(&db).map_err(|e| {
             log::error!(
-                "[skills] scan_skills_directory ensure_skills_schema failed: error={}",
+                "[skills] scan_skills_directory ensure_skills_schema failed: duration_ms={} error={}",
+                start.elapsed().as_millis(),
                 e
             );
             e.to_string()
@@ -433,7 +570,8 @@ pub fn scan_skills_directory(
     let mut scanned: Vec<Skill> = Vec::new();
     let entries = crate::fs::walk_dir_for_md(&safe, 0).map_err(|e| {
         log::error!(
-            "[skills] scan_skills_directory walk_dir_for_md failed: dir_path={} error={}",
+            "[skills] scan_skills_directory walk_dir_for_md failed: duration_ms={} dir_path={} error={}",
+            start.elapsed().as_millis(),
             dir_path,
             e
         );
@@ -444,7 +582,8 @@ pub fn scan_skills_directory(
             .map_err(|e| format!("Failed to read '{}': {}", entry.path, e))
             .map_err(|e| {
                 log::error!(
-                    "[skills] scan_skills_directory read_to_string failed: path={} error={}",
+                    "[skills] scan_skills_directory read_to_string failed: duration_ms={} path={} error={}",
+                    start.elapsed().as_millis(),
                     entry.path,
                     e
                 );
@@ -516,7 +655,8 @@ pub fn scan_skills_directory(
         let category_id = if let Some(first_tag) = tags_vec.first() {
             let db = state.db.lock().map_err(|e| {
                 log::error!(
-                    "[skills] scan_skills_directory lock (category) failed: tag={} error={}",
+                    "[skills] scan_skills_directory lock (category) failed: duration_ms={} tag={} error={}",
+                    start.elapsed().as_millis(),
                     first_tag,
                     e
                 );
@@ -548,7 +688,7 @@ pub fn scan_skills_directory(
                     rusqlite::params![cat_id, first_tag, sort_order],
                 )
                 .map_err(|e| {
-                    log::error!("[skills] scan_skills_directory insert category failed: name={} error={}", first_tag, e);
+                    log::error!("[skills] scan_skills_directory insert category failed: duration_ms={} name={} error={}", start.elapsed().as_millis(), first_tag, e);
                     e.to_string()
                 })?;
                 drop(db);
@@ -560,7 +700,8 @@ pub fn scan_skills_directory(
 
         let db = state.db.lock().map_err(|e| {
             log::error!(
-                "[skills] scan_skills_directory lock (upsert) failed: title={} error={}",
+                "[skills] scan_skills_directory lock (upsert) failed: duration_ms={} title={} error={}",
+                start.elapsed().as_millis(),
                 title,
                 e
             );
@@ -580,7 +721,7 @@ pub fn scan_skills_directory(
             rusqlite::params![id, title, excerpt, tags, entry.path, category_id, now],
         )
         .map_err(|e| {
-            log::error!("[skills] scan_skills_directory upsert skill failed: id={} error={}", id, e);
+            log::error!("[skills] scan_skills_directory upsert skill failed: duration_ms={} id={} error={}", start.elapsed().as_millis(), id, e);
             e.to_string()
         })?;
         // 读取当前 category（已存在的 skill 可能保留旧分类）
@@ -591,6 +732,8 @@ pub fn scan_skills_directory(
                 |r| r.get(0),
             )
             .unwrap_or_else(|_| category_id.clone());
+        // 增量更新知识库索引
+        upsert_kb_entry(&db, "skill", &id, &title, &excerpt, None);
         drop(db);
         scanned.push(Skill {
             id,
@@ -602,6 +745,12 @@ pub fn scan_skills_directory(
             sort_order: 0,
         });
     }
+    log::info!(
+        "[skills] scan_skills_directory: done duration_ms={} dir_path={} scanned_count={}",
+        start.elapsed().as_millis(),
+        dir_path,
+        scanned.len()
+    );
     Ok(scanned)
 }
 
@@ -867,7 +1016,9 @@ fn strip_markdown_links(s: &str) -> String {
                     found_close = true;
                     break;
                 }
-                text.push(chars.next().unwrap());
+                if let Some(c) = chars.next() {
+                    text.push(c);
+                }
             }
             if found_close && chars.peek() == Some(&'(') {
                 // 跳过 (url)
@@ -899,4 +1050,413 @@ fn truncate_text(s: &str, max_len: usize) -> String {
     }
     let truncated: String = s.chars().take(max_len).collect();
     format!("{}...", truncated)
+}
+
+// ═══════ SOPs ═══════
+
+/// 查询所有 SOP，按创建时间倒序。
+#[tauri::command]
+pub fn get_sops(state: State<AppState>) -> Result<Vec<Sop>, String> {
+    let db = state.db.lock().map_err(|e| {
+        log::error!("[sops] get_sops lock failed: error={}", e);
+        e.to_string()
+    })?;
+    crate::db::ensure_sops_schema(&db).map_err(|e| {
+        log::error!("[sops] get_sops ensure_sops_schema failed: error={}", e);
+        e.to_string()
+    })?;
+    let mut stmt = db
+        .prepare("SELECT id, skill_id, title, content, source, sort_order, created_at, updated_at FROM sops ORDER BY updated_at DESC, sort_order ASC")
+        .map_err(|e| {
+            log::error!("[sops] get_sops prepare failed: error={}", e);
+            e.to_string()
+        })?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(Sop {
+                id: row.get(0)?,
+                skill_id: row.get(1)?,
+                title: row.get(2)?,
+                content: row.get(3)?,
+                source: row.get(4)?,
+                sort_order: row.get(5)?,
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            })
+        })
+        .map_err(|e| {
+            log::error!("[sops] get_sops query_map failed: error={}", e);
+            e.to_string()
+        })?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(rows)
+}
+
+/// 查询单个 SOP。
+#[tauri::command]
+pub fn get_sop(state: State<AppState>, id: String) -> Result<Option<Sop>, String> {
+    let db = state.db.lock().map_err(|e| {
+        log::error!("[sops] get_sop lock failed: id={} error={}", id, e);
+        e.to_string()
+    })?;
+    crate::db::ensure_sops_schema(&db).map_err(|e| {
+        log::error!("[sops] get_sop ensure_sops_schema failed: error={}", e);
+        e.to_string()
+    })?;
+    let row = db
+        .query_row(
+            "SELECT id, skill_id, title, content, source, sort_order, created_at, updated_at FROM sops WHERE id=?1",
+            rusqlite::params![id],
+            |row| {
+                Ok(Sop {
+                    id: row.get(0)?,
+                    skill_id: row.get(1)?,
+                    title: row.get(2)?,
+                    content: row.get(3)?,
+                    source: row.get(4)?,
+                    sort_order: row.get(5)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                })
+            },
+        )
+        .map_err(|e| {
+            log::error!("[sops] get_sop query failed: id={} error={}", id, e);
+            e.to_string()
+        })?;
+    Ok(Some(row))
+}
+
+/// 创建 SOP（手工或 AI 生成后落库）。
+#[tauri::command]
+pub fn create_sop(
+    state: State<AppState>,
+    skill_id: Option<String>,
+    title: String,
+    content: String,
+    source: String,
+) -> Result<Sop, String> {
+    let start = std::time::Instant::now();
+    if title.trim().is_empty() {
+        return Err("SOP 标题不能为空".to_string());
+    }
+    log::info!("[sops] create_sop: start title={}", title);
+    let db = state.db.lock().map_err(|e| {
+        log::error!(
+            "[sops] create_sop lock failed: duration_ms={} title={} error={}",
+            start.elapsed().as_millis(),
+            title,
+            e
+        );
+        e.to_string()
+    })?;
+    crate::db::ensure_sops_schema(&db).map_err(|e| {
+        log::error!(
+            "[sops] create_sop ensure_sops_schema failed: duration_ms={} error={}",
+            start.elapsed().as_millis(),
+            e
+        );
+        e.to_string()
+    })?;
+    let id = format!("sop_{}", uuid::Uuid::new_v4().simple());
+    let sort_order: i32 = db
+        .query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM sops",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    let now = now_str();
+    db.execute(
+        "INSERT INTO sops (id, skill_id, title, content, source, sort_order, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![id, skill_id, title.trim(), content, source, sort_order, now, now],
+    )
+    .map_err(|e| {
+        log::error!(
+            "[sops] create_sop insert failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
+            id,
+            e
+        );
+        e.to_string()
+    })?;
+    log::info!(
+        "[sops] create_sop: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
+    Ok(Sop {
+        id,
+        skill_id,
+        title: title.trim().to_string(),
+        content,
+        source,
+        sort_order,
+        created_at: now.clone(),
+        updated_at: now,
+    })
+}
+
+/// 更新 SOP 标题/内容。
+#[tauri::command]
+pub fn update_sop(
+    state: State<AppState>,
+    id: String,
+    title: Option<String>,
+    content: Option<String>,
+) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    if let Some(ref t) = title {
+        if t.trim().is_empty() {
+            return Err("SOP 标题不能为空".to_string());
+        }
+    }
+    log::info!("[sops] update_sop: start id={}", id);
+    let db = state.db.lock().map_err(|e| {
+        log::error!(
+            "[sops] update_sop lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
+            id,
+            e
+        );
+        e.to_string()
+    })?;
+    if let Some(t) = title {
+        db.execute(
+            "UPDATE sops SET title=?1, updated_at=?2 WHERE id=?3",
+            rusqlite::params![t.trim(), now_str(), id],
+        )
+        .map_err(|e| {
+            log::error!(
+                "[sops] update_sop title failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
+                id,
+                e
+            );
+            e.to_string()
+        })?;
+    }
+    if let Some(c) = content {
+        db.execute(
+            "UPDATE sops SET content=?1, updated_at=?2 WHERE id=?3",
+            rusqlite::params![c, now_str(), id],
+        )
+        .map_err(|e| {
+            log::error!(
+                "[sops] update_sop content failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
+                id,
+                e
+            );
+            e.to_string()
+        })?;
+    }
+    log::info!(
+        "[sops] update_sop: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
+    Ok(())
+}
+
+/// 删除 SOP。
+#[tauri::command]
+pub fn delete_sop(state: State<AppState>, id: String) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    log::info!("[sops] delete_sop: start id={}", id);
+    let db = state.db.lock().map_err(|e| {
+        log::error!(
+            "[sops] delete_sop lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
+            id,
+            e
+        );
+        e.to_string()
+    })?;
+    db.execute("DELETE FROM sops WHERE id=?1", rusqlite::params![id])
+        .map_err(|e| {
+            log::error!(
+                "[sops] delete_sop failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
+                id,
+                e
+            );
+            e.to_string()
+        })?;
+    log::info!(
+        "[sops] delete_sop: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
+    Ok(())
+}
+
+/// 从 Skill 文件内容通过 AI 逆向拆解生成 SOP。
+/// 读取 skill 文件 → 调用 AI → 解析标题与正文 → 创建 SOP 并返回。
+#[tauri::command]
+pub async fn generate_sop_from_skill(
+    state: State<'_, AppState>,
+    skill_id: String,
+) -> Result<Sop, String> {
+    log::info!("[sops] generate_sop_from_skill: skill_id={}", skill_id);
+
+    // 读取 skill 元数据与文件路径
+    let (skill_title, file_path) = {
+        let db = state.db.lock().map_err(|e| {
+            log::error!("[sops] generate_sop_from_skill lock failed: error={}", e);
+            e.to_string()
+        })?;
+        crate::db::ensure_sops_schema(&db).map_err(|e| {
+            log::error!(
+                "[sops] generate_sop_from_skill ensure_sops_schema failed: error={}",
+                e
+            );
+            e.to_string()
+        })?;
+        let row: (String, String) = db
+            .query_row(
+                "SELECT title, file_path FROM skills WHERE id=?1",
+                rusqlite::params![skill_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| {
+                log::error!(
+                    "[sops] generate_sop_from_skill skill not found: id={} error={}",
+                    skill_id,
+                    e
+                );
+                "未找到对应 Skill".to_string()
+            })?;
+        row
+    };
+
+    // 校验文件路径在允许根目录内，并读取内容
+    let allowed_roots = crate::fs::get_allowed_roots(&state).map_err(|e| {
+        log::error!(
+            "[sops] generate_sop_from_skill get_allowed_roots failed: error={}",
+            e
+        );
+        e
+    })?;
+    let safe = crate::fs::validate_path_any_root(&file_path, &allowed_roots).map_err(|e| {
+        log::error!(
+            "[sops] generate_sop_from_skill validate_path failed: path={} error={}",
+            file_path,
+            e
+        );
+        e
+    })?;
+    let content = std::fs::read_to_string(&safe).map_err(|e| {
+        log::error!(
+            "[sops] generate_sop_from_skill read file failed: path={} error={}",
+            file_path,
+            e
+        );
+        format!("读取 Skill 文件失败: {}", e)
+    })?;
+    if content.trim().is_empty() {
+        return Err("Skill 文件内容为空，无法生成 SOP".to_string());
+    }
+
+    // 检查 AI 可用性
+    let provider = first_available_provider().ok_or_else(|| {
+        log::warn!("[sops] generate_sop_from_skill: no AI provider available");
+        "无可用 AI 提供者，请配置 AI Provider".to_string()
+    })?;
+
+    let prompt = format!(
+        "下面是一份 Skill 文档。请将其逆向拆解为一份标准 SOP（标准作业程序），输出为 Markdown 格式。\n\
+         要求：\n\
+         1. 第一行必须是一级标题 `# SOP 标题`，标题应概括该 Skill 的操作目标。\n\
+         2. 正文拆分为清晰的执行步骤，每步包含：操作动作、预期结果、注意事项（可选）。\n\
+         3. 语言与原文保持一致。\n\
+         4. 仅输出 Markdown，不要任何解释。\n\n\
+         Skill 文档内容：\n---\n{}\n---",
+        content
+    );
+
+    let raw = crate::adapter::run_provider_capture(provider, &prompt, None)
+        .await
+        .map_err(|e| {
+            log::error!(
+                "[sops] generate_sop_from_skill AI failed: skill_id={} error={}",
+                skill_id,
+                e
+            );
+            format!("AI 生成失败: {}", e)
+        })?;
+
+    let (title, sop_content) = parse_sop_markdown(&raw, &skill_title);
+
+    // 落库
+    let db = state.db.lock().map_err(|e| {
+        log::error!(
+            "[sops] generate_sop_from_skill write lock failed: error={}",
+            e
+        );
+        e.to_string()
+    })?;
+    let id = format!("sop_{}", uuid::Uuid::new_v4().simple());
+    let sort_order: i32 = db
+        .query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM sops",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    let now = now_str();
+    db.execute(
+        "INSERT INTO sops (id, skill_id, title, content, source, sort_order, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![id, Some(skill_id.clone()), title, sop_content, "ai_decomposed", sort_order, now, now],
+    )
+    .map_err(|e| {
+        log::error!("[sops] generate_sop_from_skill insert failed: error={}", e);
+        e.to_string()
+    })?;
+
+    log::info!(
+        "[sops] generate_sop_from_skill done: id={} skill_id={}",
+        id,
+        skill_id
+    );
+    Ok(Sop {
+        id,
+        skill_id: Some(skill_id),
+        title,
+        content: sop_content,
+        source: "ai_decomposed".to_string(),
+        sort_order,
+        created_at: now.clone(),
+        updated_at: now,
+    })
+}
+
+/// 解析 AI 返回的 Markdown：第一行 `# 标题` 作为标题，其余作为正文。
+/// 若未检测到标题，则回退为 skill_title + " 操作手册"。
+fn parse_sop_markdown(raw: &str, skill_title: &str) -> (String, String) {
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut title = format!("{} 操作手册", skill_title);
+    let mut content_lines: Vec<&str> = Vec::new();
+    let mut found_title = false;
+
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if !found_title && trimmed.starts_with('#') {
+            // 取第一个 # 标题
+            let t = trimmed.trim_start_matches('#').trim();
+            if !t.is_empty() {
+                title = t.to_string();
+                found_title = true;
+                continue;
+            }
+        }
+        if i == 0 && !found_title {
+            // 第一行不是标题，保留它作为正文开头
+        }
+        content_lines.push(line);
+    }
+
+    let content = content_lines.join("\n").trim().to_string();
+    (title, content)
 }

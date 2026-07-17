@@ -253,7 +253,10 @@ pub fn get_context(state: State<AppState>) -> Result<AppContext, String> {
 
 // ═══════ AI PROVIDER CONFIG ═══════
 
-use crate::adapter::{first_available_provider, list_provider_presets, ProviderPreset};
+use crate::adapter::{
+    first_available_provider, list_provider_presets, HttpProtocol, HttpProvider,
+    HttpProviderConfig, ProviderPreset,
+};
 use serde::Deserialize;
 
 /// settings 表中存储 provider 配置的 key。
@@ -336,10 +339,58 @@ pub fn set_provider_config(state: State<AppState>, config: ProviderConfig) -> Re
 }
 
 /// 测试 provider 连通性。
-/// 当前为 CLI 模式：检测本地 AI CLI 是否可用。
-/// 后续迁移到 HTTP API 后，会用保存的 ProviderConfig 发起真实 HTTP 请求。
+///
+/// 优先用传入的 ProviderConfig 构造 HttpProvider 发起真实 HTTP ping；
+/// 若 HTTP 配置不完整（api_key/model 为空），回退到检测本地 CLI。
 #[tauri::command]
-pub fn test_provider_connection(_config: ProviderConfig) -> Result<String, String> {
+pub async fn test_provider_connection(config: ProviderConfig) -> Result<String, String> {
+    // 若配置了 api_key + model，走 HTTP ping
+    if !config.api_key.is_empty() && !config.model.is_empty() {
+        // 通过 provider id 查找 preset 获取 protocol
+        let protocol = list_provider_presets()
+            .into_iter()
+            .find(|p| p.id == config.provider)
+            .and_then(|p| HttpProtocol::from_str(&p.protocol));
+        if let Some(protocol) = protocol {
+            let base_url = if config.base_url.is_empty() {
+                list_provider_presets()
+                    .into_iter()
+                    .find(|p| p.id == config.provider)
+                    .map(|p| p.base_url)
+                    .unwrap_or_default()
+            } else {
+                config.base_url.clone()
+            };
+            let http_cfg = HttpProviderConfig {
+                provider_id: config.provider.clone(),
+                protocol,
+                api_key: config.api_key.clone(),
+                model: config.model.clone(),
+                base_url,
+            };
+            let http = HttpProvider::new(http_cfg).map_err(|e| {
+                log::error!(
+                    "[system] test_provider_connection HttpProvider::new failed: error={}",
+                    e
+                );
+                format!("构造 HTTP Provider 失败: {}", e)
+            })?;
+            return http.ping().await.map_err(|e| {
+                log::error!(
+                    "[system] test_provider_connection ping failed: provider={} error={}",
+                    config.provider,
+                    e
+                );
+                format!("❌ {} 连接失败: {}", config.provider, e)
+            });
+        }
+        return Err(format!(
+            "未知 provider: {}（无法确定协议）",
+            config.provider
+        ));
+    }
+    // 回退到 CLI 检测
+    log::info!("[system] test_provider_connection fallback to CLI");
     if let Some(p) = first_available_provider() {
         Ok(format!(
             "✅ 本地 CLI 可用：{}（{}）",
