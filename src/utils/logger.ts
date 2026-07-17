@@ -10,8 +10,7 @@
 
 const isDev = import.meta.env.DEV;
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type LogArgs = any[];
+type LogArgs = unknown[];
 
 export const logger = {
   /** 调试日志，仅开发模式输出 */

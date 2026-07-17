@@ -5,6 +5,7 @@ import { EditorState } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { readTextFile } from '@/services/tauri';
+import { logger } from '@/utils/logger';
 
 /** CodeMirror 共享主题：匹配项目 CSS 变量 */
 export const editorTheme = EditorView.theme(
@@ -91,7 +92,8 @@ export function useCodeMirror(
       let text = '';
       try {
         text = await readTextFile(filePath!);
-      } catch {
+      } catch (e) {
+        logger.warn('[useCodeMirror] file read failed:', filePath, e);
         text = '';
       }
       if (cancelled) return;
