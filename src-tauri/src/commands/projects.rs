@@ -4,6 +4,7 @@
 // and the derived `get_project_progress` query.
 
 use super::{new_id, now_str, KanbanCard, Project, TaskMain, TaskPhase, TaskRelation, TaskSub};
+use crate::commands::knowledge::{delete_kb_entry, upsert_kb_entry};
 use crate::db::AppState;
 use rusqlite::Connection;
 use serde::Serialize;
@@ -24,7 +25,7 @@ pub fn get_projects(state: State<AppState>) -> Result<Vec<Project>, String> {
 
 fn get_projects_impl(db: &Connection) -> Result<Vec<Project>, String> {
     let mut stmt = db
-        .prepare("SELECT id, title, description, owner, due_date, progress FROM projects ORDER BY created_at DESC")
+        .prepare("SELECT id, title, description, owner, due_date, progress, tags FROM projects ORDER BY created_at DESC")
         .map_err(|e| {
             log::error!("[projects] get_projects prepare failed: error={}", e);
             e.to_string()
@@ -38,6 +39,7 @@ fn get_projects_impl(db: &Connection) -> Result<Vec<Project>, String> {
                 owner: row.get(3)?,
                 due_date: row.get(4)?,
                 progress: row.get(5)?,
+                tags: row.get(6)?,
             })
         })
         .map_err(|e| {
@@ -58,17 +60,37 @@ pub fn create_project(
     owner: String,
     due_date: String,
 ) -> Result<Project, String> {
-    log::info!("[projects] create_project: title={} owner={}", title, owner);
+    let start = std::time::Instant::now();
+    log::info!(
+        "[projects] create_project: start title={} owner={}",
+        title,
+        owner
+    );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] create_project lock failed: title={} error={}",
+            "[projects] create_project lock failed: duration_ms={} title={} error={}",
+            start.elapsed().as_millis(),
             title,
             e
         );
         e.to_string()
     })?;
     let project = create_project_impl(&db, &title, &description, &owner, &due_date)?;
+    // 增量更新知识库索引：title 为标题，description 为正文
+    upsert_kb_entry(
+        &db,
+        "project",
+        &project.id,
+        &project.title,
+        &description,
+        Some(&project.id),
+    );
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] create_project: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        project.id
+    );
     Ok(project)
 }
 
@@ -80,7 +102,7 @@ fn create_project_impl(
     due_date: &str,
 ) -> Result<Project, String> {
     let id = new_id();
-    db.execute("INSERT INTO projects (id, title, description, owner, due_date, progress, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 0.0, ?6, ?6)", rusqlite::params![id, title, description, owner, due_date, now_str()]).map_err(|e| {
+    db.execute("INSERT INTO projects (id, title, description, owner, due_date, progress, tags, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 0.0, '[]', ?6, ?6)", rusqlite::params![id, title, description, owner, due_date, now_str()]).map_err(|e| {
         log::error!("[projects] create_project db failed: title={} error={}", title, e);
         e.to_string()
     })?;
@@ -91,6 +113,7 @@ fn create_project_impl(
         owner: owner.to_string(),
         due_date: due_date.to_string(),
         progress: 0.0,
+        tags: "[]".to_string(),
     })
 }
 
@@ -105,37 +128,66 @@ pub fn update_project(
     due_date: String,
     progress: f64,
 ) -> Result<(), String> {
-    log::info!("[projects] update_project: id={} title={}", id, title);
+    let start = std::time::Instant::now();
+    log::info!("[projects] update_project: start id={} title={}", id, title);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] update_project lock failed: id={} error={}",
+            "[projects] update_project lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
         e.to_string()
     })?;
     db.execute("UPDATE projects SET title=?1, description=?2, owner=?3, due_date=?4, progress=?5, updated_at=?6 WHERE id=?7", rusqlite::params![title, description, owner, due_date, progress, now_str(), id]).map_err(|e| {
-        log::error!("[projects] update_project db failed: id={} error={}", id, e);
+        log::error!("[projects] update_project db failed: duration_ms={} id={} error={}", start.elapsed().as_millis(), id, e);
         e.to_string()
     })?;
+    // 增量更新知识库索引
+    upsert_kb_entry(&db, "project", &id, &title, &description, Some(&id));
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] update_project: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
 /// 删除项目（级联删除 phases/mains/subs）。
 #[tauri::command]
 pub fn delete_project(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[projects] delete_project: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[projects] delete_project: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] delete_project lock failed: id={} error={}",
+            "[projects] delete_project lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
         e.to_string()
     })?;
     delete_project_impl(&db, &id)?;
+    // 从知识库索引中删除项目（级联删除的 task_subs 也需清理 FTS）
+    delete_kb_entry(&db, "project", &id);
+    // 清理该项目下所有 task_subs 的 FTS 条目
+    let task_ids: Vec<String> = db.prepare("SELECT ts.id FROM task_subs ts JOIN task_mains tm ON ts.main_id = tm.id JOIN task_phases tp ON tm.phase_id = tp.id WHERE tp.project_id=?1")
+        .map_err(|e| { log::error!("[projects] delete_project prepare tasks failed: duration_ms={} id={} error={}", start.elapsed().as_millis(), id, e); e.to_string() })?
+        .query_map(rusqlite::params![id], |r| r.get(0))
+        .map_err(|e| { log::error!("[projects] delete_project query tasks failed: duration_ms={} id={} error={}", start.elapsed().as_millis(), id, e); e.to_string() })?
+        .filter_map(|r| r.ok())
+        .collect();
+    for tid in &task_ids {
+        delete_kb_entry(&db, "task", tid);
+    }
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] delete_project: done duration_ms={} id={} fts_cleaned={}",
+        start.elapsed().as_millis(),
+        id,
+        task_ids.len()
+    );
     Ok(())
 }
 
@@ -198,14 +250,16 @@ pub fn create_phase(
     target_date: Option<String>,
     phase_type: Option<String>,
 ) -> Result<TaskPhase, String> {
+    let start = std::time::Instant::now();
     log::info!(
-        "[projects] create_phase: project_id={} title={}",
+        "[projects] create_phase: start project_id={} title={}",
         project_id,
         title
     );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] create_phase lock failed: project_id={} error={}",
+            "[projects] create_phase lock failed: duration_ms={} project_id={} error={}",
+            start.elapsed().as_millis(),
             project_id,
             e
         );
@@ -226,10 +280,16 @@ pub fn create_phase(
         rusqlite::params![id, project_id, title, target_date, phase_type, next_order],
     )
     .map_err(|e| {
-        log::error!("[projects] create_phase db failed: project_id={} title={} error={}", project_id, title, e);
+        log::error!("[projects] create_phase db failed: duration_ms={} project_id={} title={} error={}", start.elapsed().as_millis(), project_id, title, e);
         e.to_string()
     })?;
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] create_phase: done duration_ms={} project_id={} title={}",
+        start.elapsed().as_millis(),
+        project_id,
+        title
+    );
     Ok(TaskPhase {
         id,
         project_id,
@@ -249,9 +309,15 @@ pub fn update_phase(
     target_date: Option<String>,
     phase_type: Option<String>,
 ) -> Result<(), String> {
-    log::info!("[projects] update_phase: id={} title={}", id, title);
+    let start = std::time::Instant::now();
+    log::info!("[projects] update_phase: start id={} title={}", id, title);
     let db = state.db.lock().map_err(|e| {
-        log::error!("[projects] update_phase lock failed: id={} error={}", id, e);
+        log::error!(
+            "[projects] update_phase lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
+            id,
+            e
+        );
         e.to_string()
     })?;
     let mut sets: Vec<String> = vec!["title = ?".to_string()];
@@ -268,27 +334,53 @@ pub fn update_phase(
     let sql = format!("UPDATE task_phases SET {} WHERE id = ?", sets.join(", "));
     db.execute(&sql, rusqlite::params_from_iter(refs))
         .map_err(|e| {
-            log::error!("[projects] update_phase db failed: id={} error={}", id, e);
+            log::error!(
+                "[projects] update_phase db failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
+                id,
+                e
+            );
             e.to_string()
         })?;
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] update_phase: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
 /// 删除阶段。
 #[tauri::command]
 pub fn delete_phase(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[projects] delete_phase: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[projects] delete_phase: start id={}", id);
     let db = state.db.lock().map_err(|e| {
-        log::error!("[projects] delete_phase lock failed: id={} error={}", id, e);
+        log::error!(
+            "[projects] delete_phase lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
+            id,
+            e
+        );
         e.to_string()
     })?;
     db.execute("DELETE FROM task_phases WHERE id=?1", rusqlite::params![id])
         .map_err(|e| {
-            log::error!("[projects] delete_phase db failed: id={} error={}", id, e);
+            log::error!(
+                "[projects] delete_phase db failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
+                id,
+                e
+            );
             e.to_string()
         })?;
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] delete_phase: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
@@ -341,14 +433,16 @@ pub fn create_task_main(
     title: String,
     priority: Option<String>,
 ) -> Result<TaskMain, String> {
+    let start = std::time::Instant::now();
     log::info!(
-        "[projects] create_task_main: phase_id={} title={}",
+        "[projects] create_task_main: start phase_id={} title={}",
         phase_id,
         title
     );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] create_task_main lock failed: phase_id={} error={}",
+            "[projects] create_task_main lock failed: duration_ms={} phase_id={} error={}",
+            start.elapsed().as_millis(),
             phase_id,
             e
         );
@@ -364,11 +458,17 @@ pub fn create_task_main(
         .unwrap_or(0);
     let priority = priority.unwrap_or_else(|| "normal".to_string());
     db.execute("INSERT INTO task_mains (id, phase_id, title, status, priority, sort_order) VALUES (?1, ?2, ?3, 'pending', ?4, ?5)", rusqlite::params![id, phase_id, title, priority, next_order]).map_err(|e| {
-        log::error!("[projects] create_task_main db failed: phase_id={} title={} error={}", phase_id, title, e);
+        log::error!("[projects] create_task_main db failed: duration_ms={} phase_id={} title={} error={}", start.elapsed().as_millis(), phase_id, title, e);
         e.to_string()
     })?;
     // 主任务新增会改变任务结构，需触发风险扫描重扫
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] create_task_main: done duration_ms={} phase_id={} title={}",
+        start.elapsed().as_millis(),
+        phase_id,
+        title
+    );
     Ok(TaskMain {
         id,
         phase_id,
@@ -388,11 +488,13 @@ pub fn update_task_main(
     status: String,
     priority: Option<String>,
 ) -> Result<(), String> {
+    let start = std::time::Instant::now();
     // 白名单校验 status，防止写入任意字符串
     let allowed = ["pending", "in_progress", "completed"];
     if !allowed.contains(&status.as_str()) {
         log::error!(
-            "[projects] update_task_main invalid status: id={} status={}",
+            "[projects] update_task_main invalid status: duration_ms={} id={} status={}",
+            start.elapsed().as_millis(),
             id,
             status
         );
@@ -401,10 +503,15 @@ pub fn update_task_main(
             status, allowed
         ));
     }
-    log::info!("[projects] update_task_main: id={} status={}", id, status);
+    log::info!(
+        "[projects] update_task_main: start id={} status={}",
+        id,
+        status
+    );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] update_task_main lock failed: id={} error={}",
+            "[projects] update_task_main lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -421,7 +528,8 @@ pub fn update_task_main(
     db.execute(&sql, rusqlite::params_from_iter(refs))
         .map_err(|e| {
             log::error!(
-                "[projects] update_task_main db failed: id={} error={}",
+                "[projects] update_task_main db failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -429,16 +537,23 @@ pub fn update_task_main(
         })?;
     // 主任务 status/priority 等字段变更影响风险判定，需触发重扫
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] update_task_main: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
 /// 删除主任务（级联影响子任务与关系）。
 #[tauri::command]
 pub fn delete_task_main(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[projects] delete_task_main: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[projects] delete_task_main: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] delete_task_main lock failed: id={} error={}",
+            "[projects] delete_task_main lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -447,7 +562,8 @@ pub fn delete_task_main(state: State<AppState>, id: String) -> Result<(), String
     db.execute("DELETE FROM task_mains WHERE id=?1", rusqlite::params![id])
         .map_err(|e| {
             log::error!(
-                "[projects] delete_task_main db failed: id={} error={}",
+                "[projects] delete_task_main db failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -455,6 +571,11 @@ pub fn delete_task_main(state: State<AppState>, id: String) -> Result<(), String
         })?;
     // 主任务删除会级联影响子任务与关系，需触发风险扫描重扫
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] delete_task_main: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
@@ -518,14 +639,16 @@ pub fn create_task_sub(
     status: Option<String>,
     tags: Option<String>,
 ) -> Result<TaskSub, String> {
+    let start = std::time::Instant::now();
     log::info!(
-        "[projects] create_task_sub: main_id={} title={}",
+        "[projects] create_task_sub: start main_id={} title={}",
         main_id,
         title
     );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] create_task_sub lock failed: main_id={} error={}",
+            "[projects] create_task_sub lock failed: duration_ms={} main_id={} error={}",
+            start.elapsed().as_millis(),
             main_id,
             e
         );
@@ -546,7 +669,19 @@ pub fn create_task_sub(
         log::error!("[projects] create_task_sub db failed: main_id={} title={} error={}", main_id, title, e);
         e.to_string()
     })?;
+    // 增量更新知识库索引：通过 main->phase 链解析 project_id
+    let project_id: Option<String> = db.query_row(
+        "SELECT tp.project_id FROM task_mains tm JOIN task_phases tp ON tm.phase_id = tp.id WHERE tm.id=?1",
+        rusqlite::params![main_id],
+        |r| r.get(0),
+    ).ok();
+    upsert_kb_entry(&db, "task", &id, &title, &title, project_id.as_deref());
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] create_task_sub: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(TaskSub {
         id,
         main_id,
@@ -565,10 +700,12 @@ pub fn create_task_sub(
 /// 切换子任务状态：todo → in_progress → done → todo。
 #[tauri::command]
 pub fn toggle_task_sub(state: State<AppState>, id: String) -> Result<bool, String> {
-    log::info!("[projects] toggle_task_sub: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[projects] toggle_task_sub: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] toggle_task_sub lock failed: id={} error={}",
+            "[projects] toggle_task_sub lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -582,13 +719,14 @@ pub fn toggle_task_sub(state: State<AppState>, id: String) -> Result<bool, Strin
         )
         .map_err(|e| {
             log::error!(
-                "[projects] toggle_task_sub query status failed: id={} error={}",
+                "[projects] toggle_task_sub query status failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
             e.to_string()
         })?;
-    // 状态机推进：todo → in_progress → done → (回到) todo
+    // 状态机推进：todo -> in_progress -> done -> (回到) todo
     let (new_status, new_completed) = match current.as_str() {
         "done" => ("todo".to_string(), 0),
         "in_progress" => ("done".to_string(), 1),
@@ -600,7 +738,8 @@ pub fn toggle_task_sub(state: State<AppState>, id: String) -> Result<bool, Strin
     )
     .map_err(|e| {
         log::error!(
-            "[projects] toggle_task_sub db failed: id={} error={}",
+            "[projects] toggle_task_sub db failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -609,6 +748,11 @@ pub fn toggle_task_sub(state: State<AppState>, id: String) -> Result<bool, Strin
     // 记录状态变更时间线（P1-4）
     log_activity(&db, &id, "status", &current, &new_status)?;
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] toggle_task_sub: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(new_completed != 0)
 }
 
@@ -626,10 +770,16 @@ pub fn update_task_sub(
     status: Option<String>,
     tags: Option<String>,
 ) -> Result<(), String> {
-    log::info!("[projects] update_task_sub: id={} status={:?}", id, status);
+    let start = std::time::Instant::now();
+    log::info!(
+        "[projects] update_task_sub: start id={} status={:?}",
+        id,
+        status
+    );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] update_task_sub lock failed: id={} error={}",
+            "[projects] update_task_sub lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -643,7 +793,7 @@ pub fn update_task_sub(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
         )
         .map_err(|e| {
-            log::error!("[projects] update_task_sub query current failed: id={} error={}", id, e);
+            log::error!("[projects] update_task_sub query current failed: duration_ms={} id={} error={}", start.elapsed().as_millis(), id, e);
             e.to_string()
         })?;
 
@@ -671,7 +821,8 @@ pub fn update_task_sub(
     db.execute(&sql, rusqlite::params_from_iter(refs))
         .map_err(|e| {
             log::error!(
-                "[projects] update_task_sub db failed: id={} error={}",
+                "[projects] update_task_sub db failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -690,17 +841,32 @@ pub fn update_task_sub(
     log_activity(&db, &id, "priority", &cur.5, &new_priority)?;
     log_activity(&db, &id, "tags", &cur.6, &new_tags)?;
 
+    // 增量更新知识库索引：重新解析 project_id 并 upsert
+    let project_id: Option<String> = db.query_row(
+        "SELECT tp.project_id FROM task_subs ts JOIN task_mains tm ON ts.main_id = tm.id JOIN task_phases tp ON tm.phase_id = tp.id WHERE ts.id=?1",
+        rusqlite::params![&id],
+        |r| r.get(0),
+    ).ok();
+    upsert_kb_entry(&db, "task", &id, &title, &title, project_id.as_deref());
+
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] update_task_sub: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
 /// 删除子任务。
 #[tauri::command]
 pub fn delete_task_sub(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[projects] delete_task_sub: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[projects] delete_task_sub: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] delete_task_sub lock failed: id={} error={}",
+            "[projects] delete_task_sub lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -709,13 +875,21 @@ pub fn delete_task_sub(state: State<AppState>, id: String) -> Result<(), String>
     db.execute("DELETE FROM task_subs WHERE id=?1", rusqlite::params![id])
         .map_err(|e| {
             log::error!(
-                "[projects] delete_task_sub db failed: id={} error={}",
+                "[projects] delete_task_sub db failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
             e.to_string()
         })?;
+    // 从知识库索引中删除任务
+    delete_kb_entry(&db, "task", &id);
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] delete_task_sub: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
@@ -726,14 +900,16 @@ pub fn bulk_toggle_task_subs(
     main_id: String,
     completed: bool,
 ) -> Result<(), String> {
+    let start = std::time::Instant::now();
     log::info!(
-        "[projects] bulk_toggle_task_subs: main_id={} completed={}",
+        "[projects] bulk_toggle_task_subs: start main_id={} completed={}",
         main_id,
         completed
     );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] bulk_toggle_task_subs lock failed: main_id={} error={}",
+            "[projects] bulk_toggle_task_subs lock failed: duration_ms={} main_id={} error={}",
+            start.elapsed().as_millis(),
             main_id,
             e
         );
@@ -747,27 +923,35 @@ pub fn bulk_toggle_task_subs(
     )
     .map_err(|e| {
         log::error!(
-            "[projects] bulk_toggle_task_subs db failed: main_id={} error={}",
+            "[projects] bulk_toggle_task_subs db failed: duration_ms={} main_id={} error={}",
+            start.elapsed().as_millis(),
             main_id,
             e
         );
         e.to_string()
     })?;
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] bulk_toggle_task_subs: done duration_ms={} main_id={}",
+        start.elapsed().as_millis(),
+        main_id
+    );
     Ok(())
 }
 
 /// 移动子任务上下（交换 sort_order）。
 #[tauri::command]
 pub fn move_task_sub(state: State<AppState>, id: String, direction: String) -> Result<(), String> {
+    let start = std::time::Instant::now();
     log::info!(
-        "[projects] move_task_sub: id={} direction={}",
+        "[projects] move_task_sub: start id={} direction={}",
         id,
         direction
     );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] move_task_sub lock failed: id={} error={}",
+            "[projects] move_task_sub lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -781,7 +965,8 @@ pub fn move_task_sub(state: State<AppState>, id: String, direction: String) -> R
         )
         .map_err(|e| {
             log::error!(
-                "[projects] move_task_sub query current failed: id={} error={}",
+                "[projects] move_task_sub query current failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -810,7 +995,8 @@ pub fn move_task_sub(state: State<AppState>, id: String, direction: String) -> R
         )
         .map_err(|e| {
             log::error!(
-                "[projects] move_task_sub update self failed: id={} error={}",
+                "[projects] move_task_sub update self failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -822,7 +1008,8 @@ pub fn move_task_sub(state: State<AppState>, id: String, direction: String) -> R
         )
         .map_err(|e| {
             log::error!(
-                "[projects] move_task_sub update neighbor failed: id={} neighbor={} error={}",
+                "[projects] move_task_sub update neighbor failed: duration_ms={} id={} neighbor={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 neighbor,
                 e
@@ -831,6 +1018,11 @@ pub fn move_task_sub(state: State<AppState>, id: String, direction: String) -> R
         })?;
     }
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] move_task_sub: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
@@ -928,15 +1120,17 @@ pub fn create_kanban_card(
     tags: String,
     source_task_id: Option<String>,
 ) -> Result<KanbanCard, String> {
+    let start = std::time::Instant::now();
     log::info!(
-        "[projects] create_kanban_card: project_id={} column_type={} title={}",
+        "[projects] create_kanban_card: start project_id={} column_type={} title={}",
         project_id,
         column_type,
         title
     );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] create_kanban_card lock failed: project_id={} error={}",
+            "[projects] create_kanban_card lock failed: duration_ms={} project_id={} error={}",
+            start.elapsed().as_millis(),
             project_id,
             e
         );
@@ -952,11 +1146,16 @@ pub fn create_kanban_card(
         .unwrap_or(0);
     let source = source_task_id.unwrap_or_default();
     db.execute("INSERT INTO kanban_cards (id, project_id, column_type, title, tags, source_task_id, sort_order) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", rusqlite::params![id, project_id, column_type, title, tags, source, next_order]).map_err(|e| {
-        log::error!("[projects] create_kanban_card db failed: project_id={} title={} error={}", project_id, title, e);
+        log::error!("[projects] create_kanban_card db failed: duration_ms={} project_id={} title={} error={}", start.elapsed().as_millis(), project_id, title, e);
         e.to_string()
     })?;
     // 看板卡片可能关联 task_subs，新增会影响任务视图与风险扫描，需触发重扫
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] create_kanban_card: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(KanbanCard {
         id,
         project_id,
@@ -976,14 +1175,16 @@ pub fn move_kanban_card(
     id: String,
     new_column: String,
 ) -> Result<(), String> {
+    let start = std::time::Instant::now();
     log::info!(
-        "[projects] move_kanban_card: id={} new_column={}",
+        "[projects] move_kanban_card: start id={} new_column={}",
         id,
         new_column
     );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] move_kanban_card lock failed: id={} error={}",
+            "[projects] move_kanban_card lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -995,7 +1196,8 @@ pub fn move_kanban_card(
     )
     .map_err(|e| {
         log::error!(
-            "[projects] move_kanban_card update column failed: id={} error={}",
+            "[projects] move_kanban_card update column failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -1021,7 +1223,8 @@ pub fn move_kanban_card(
         )
         .map_err(|e| {
             log::error!(
-                "[projects] move_kanban_card sync task_sub failed: id={} source={} error={}",
+                "[projects] move_kanban_card sync task_sub failed: duration_ms={} id={} source={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 source,
                 e
@@ -1031,16 +1234,23 @@ pub fn move_kanban_card(
     }
     // 联动修改了 task_subs.status，状态变化直接影响风险判定，必须置脏触发重扫
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] move_kanban_card: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
 /// 删除看板卡片。
 #[tauri::command]
 pub fn delete_kanban_card(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[projects] delete_kanban_card: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[projects] delete_kanban_card: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] delete_kanban_card lock failed: id={} error={}",
+            "[projects] delete_kanban_card lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -1052,7 +1262,8 @@ pub fn delete_kanban_card(state: State<AppState>, id: String) -> Result<(), Stri
     )
     .map_err(|e| {
         log::error!(
-            "[projects] delete_kanban_card db failed: id={} error={}",
+            "[projects] delete_kanban_card db failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -1060,6 +1271,11 @@ pub fn delete_kanban_card(state: State<AppState>, id: String) -> Result<(), Stri
     })?;
     // 看板卡片删除影响任务视图与关联关系，需触发风险扫描重扫
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] delete_kanban_card: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
@@ -1101,9 +1317,11 @@ pub fn create_task_relation(
     to_id: String,
     relation_type: String,
 ) -> Result<(), String> {
+    let start = std::time::Instant::now();
     if from_id == to_id {
         log::error!(
-            "[projects] create_task_relation self relation: from_id={}",
+            "[projects] create_task_relation self relation: duration_ms={} from_id={}",
+            start.elapsed().as_millis(),
             from_id
         );
         return Err("SELF_RELATION".into());
@@ -1112,21 +1330,23 @@ pub fn create_task_relation(
         "blocks" | "blocked_by" | "relates_to" => {}
         _ => {
             log::error!(
-                "[projects] create_task_relation invalid type: relation_type={}",
+                "[projects] create_task_relation invalid type: duration_ms={} relation_type={}",
+                start.elapsed().as_millis(),
                 relation_type
             );
             return Err("INVALID_RELATION_TYPE".into());
         }
     }
     log::info!(
-        "[projects] create_task_relation: from_id={} to_id={} relation_type={}",
+        "[projects] create_task_relation: start from_id={} to_id={} relation_type={}",
         from_id,
         to_id,
         relation_type
     );
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] create_task_relation lock failed: from_id={} to_id={} error={}",
+            "[projects] create_task_relation lock failed: duration_ms={} from_id={} to_id={} error={}",
+            start.elapsed().as_millis(),
             from_id,
             to_id,
             e
@@ -1137,7 +1357,8 @@ pub fn create_task_relation(
     if relation_type == "blocks"
         && relation_would_cycle(&db, &from_id, &to_id).map_err(|e| {
             log::error!(
-                "[projects] create_task_relation cycle check failed: from_id={} to_id={} error={}",
+                "[projects] create_task_relation cycle check failed: duration_ms={} from_id={} to_id={} error={}",
+                start.elapsed().as_millis(),
                 from_id,
                 to_id,
                 e
@@ -1160,7 +1381,7 @@ pub fn create_task_relation(
             |row| row.get(0),
         )
         .map_err(|e| {
-            log::error!("[projects] create_task_relation dup check failed: from_id={} to_id={} error={}", from_id, to_id, e);
+            log::error!("[projects] create_task_relation dup check failed: duration_ms={} from_id={} to_id={} error={}", start.elapsed().as_millis(), from_id, to_id, e);
             e.to_string()
         })?;
     if dup > 0 {
@@ -1173,7 +1394,8 @@ pub fn create_task_relation(
     )
     .map_err(|e| {
         log::error!(
-            "[projects] create_task_relation db failed: from_id={} to_id={} error={}",
+            "[projects] create_task_relation db failed: duration_ms={} from_id={} to_id={} error={}",
+            start.elapsed().as_millis(),
             from_id,
             to_id,
             e
@@ -1182,6 +1404,12 @@ pub fn create_task_relation(
     })?;
     // 任务关系（blocks/blocked_by）影响依赖链与风险判定，需触发重扫
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] create_task_relation: done duration_ms={} from_id={} to_id={}",
+        start.elapsed().as_millis(),
+        from_id,
+        to_id
+    );
     Ok(())
 }
 
@@ -1232,10 +1460,12 @@ pub fn get_task_relations(
 /// 删除任务关系。
 #[tauri::command]
 pub fn delete_task_relation(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[projects] delete_task_relation: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[projects] delete_task_relation: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[projects] delete_task_relation lock failed: id={} error={}",
+            "[projects] delete_task_relation lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -1247,7 +1477,8 @@ pub fn delete_task_relation(state: State<AppState>, id: String) -> Result<(), St
     )
     .map_err(|e| {
         log::error!(
-            "[projects] delete_task_relation db failed: id={} error={}",
+            "[projects] delete_task_relation db failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -1255,6 +1486,11 @@ pub fn delete_task_relation(state: State<AppState>, id: String) -> Result<(), St
     })?;
     // 关系删除改变依赖链结构，需触发风险扫描重扫
     state.mark_sentinel_dirty();
+    log::info!(
+        "[projects] delete_task_relation: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 

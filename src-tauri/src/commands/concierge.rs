@@ -95,7 +95,7 @@ pub fn create_project_from_plan_impl(
     let progress = 0.0f64;
 
     tx.execute(
-        "INSERT INTO projects (id,title,description,owner,due_date,progress) VALUES (?1,?2,?3,?4,?5,?6)",
+        "INSERT INTO projects (id,title,description,owner,due_date,progress,tags) VALUES (?1,?2,?3,?4,?5,?6,'[]')",
         rusqlite::params![pid, plan.title, plan.description, owner, due_date, progress],
     )
     .map_err(|e| {
@@ -199,6 +199,7 @@ pub fn create_project_from_plan_impl(
         owner,
         due_date,
         progress,
+        tags: "[]".to_string(),
     })
 }
 

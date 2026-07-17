@@ -38,6 +38,7 @@ pub struct Project {
     pub owner: String,
     pub due_date: String,
     pub progress: f64,
+    pub tags: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

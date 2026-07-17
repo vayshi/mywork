@@ -432,6 +432,9 @@ pub fn ensure_skills_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
 /// 同时对旧数据做一次性迁移：task_subs.completed → status。
 /// CREATE TABLE IF NOT EXISTS 不会更新已存在旧表，故需显式 ALTER + 数据回填。
 pub fn ensure_projects_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    // projects: tags
+    add_column_if_missing(conn, "projects", "tags", "TEXT DEFAULT '[]'")?;
+
     // task_phases: target_date / phase_type
     add_column_if_missing(conn, "task_phases", "target_date", "TEXT DEFAULT ''")?;
     add_column_if_missing(conn, "task_phases", "phase_type", "TEXT DEFAULT 'phase'")?;

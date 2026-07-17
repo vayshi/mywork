@@ -151,7 +151,7 @@ fn dispatch_list_projects(state: &AppState, args: serde_json::Value) -> Result<S
     let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(20);
     let db = state.db.lock().map_err(|e| e.to_string())?;
     let mut stmt = db
-        .prepare("SELECT id, title, description, owner, due_date, progress FROM projects ORDER BY created_at DESC LIMIT ?1")
+        .prepare("SELECT id, title, description, owner, due_date, progress, tags FROM projects ORDER BY created_at DESC LIMIT ?1")
         .map_err(|e| e.to_string())?;
     let rows: Vec<serde_json::Value> = stmt
         .query_map(params![limit], |row| {
@@ -162,6 +162,7 @@ fn dispatch_list_projects(state: &AppState, args: serde_json::Value) -> Result<S
                 "owner": row.get::<_, String>(3)?,
                 "due_date": row.get::<_, String>(4)?,
                 "progress": row.get::<_, f64>(5)?,
+                "tags": row.get::<_, String>(6)?,
             }))
         })
         .map_err(|e| e.to_string())?
