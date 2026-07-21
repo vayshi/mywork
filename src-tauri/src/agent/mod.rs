@@ -83,5 +83,3 @@ pub fn read_http_config(state: &crate::db::AppState) -> Option<crate::adapter::R
         base_url,
     })
 }
-
-

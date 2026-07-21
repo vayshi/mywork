@@ -152,7 +152,10 @@ pub fn write_dream_config(conn: &Connection, config: &DreamConfig) -> Result<(),
         params![if config.enabled { "true" } else { "false" }],
     )
     .map_err(|e| {
-        log::error!("[dream] write_dream_config failed: key=dream_enabled error={}", e);
+        log::error!(
+            "[dream] write_dream_config failed: key=dream_enabled error={}",
+            e
+        );
         e.to_string()
     })?;
     conn.execute(
@@ -341,7 +344,10 @@ fn save_learnings_with_progress(
     max_seq: i64,
 ) -> Result<u32, String> {
     let tx = conn.transaction().map_err(|e| {
-        log::error!("[dream] save_learnings transaction begin failed: error={}", e);
+        log::error!(
+            "[dream] save_learnings transaction begin failed: error={}",
+            e
+        );
         e.to_string()
     })?;
     let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
@@ -450,12 +456,15 @@ async fn call_ai(app: &AppHandle, prompt: &str) -> Result<String, String> {
     // 2. 回退到 CLI Provider
     let provider = first_available_provider().ok_or_else(|| {
         log::warn!("[dream] no AI provider available");
-        "No AI provider available. Configure HTTP provider or install claude/codex/gemini CLI.".to_string()
+        "No AI provider available. Configure HTTP provider or install claude/codex/gemini CLI."
+            .to_string()
     })?;
-    let raw = run_provider_capture(provider, prompt, None).await.map_err(|e| {
-        log::error!("[dream] run_provider_capture failed: error={}", e);
-        e
-    })?;
+    let raw = run_provider_capture(provider, prompt, None)
+        .await
+        .map_err(|e| {
+            log::error!("[dream] run_provider_capture failed: error={}", e);
+            e
+        })?;
     log::info!("[dream] AI call via CLI: bytes={}", raw.len());
     Ok(raw)
 }
@@ -507,7 +516,10 @@ pub async fn run_dream_cycle(app: &AppHandle) -> Result<u32, String> {
     })
     .await
     .map_err(|e| {
-        log::error!("[dream] run_dream_cycle spawn_blocking join failed: error={}", e);
+        log::error!(
+            "[dream] run_dream_cycle spawn_blocking join failed: error={}",
+            e
+        );
         e.to_string()
     })??;
 
@@ -547,10 +559,7 @@ pub async fn run_dream_cycle(app: &AppHandle) -> Result<u32, String> {
 
     // 5. 解析 AI 输出
     let memories = parse_dream_ai_output(&raw);
-    log::info!(
-        "[dream] AI output parsed: memories={}",
-        memories.len()
-    );
+    log::info!("[dream] AI output parsed: memories={}", memories.len());
 
     // 6. 事务写入 learnings + 更新 dream_last_seq
     let app_for_save = app.clone();
@@ -607,9 +616,7 @@ pub fn start_dream_watcher(app: AppHandle) {
                 continue;
             }
             // 间隔检查
-            let interval = Duration::from_secs(
-                (config.interval_hours.max(1) as u64) * 3600,
-            );
+            let interval = Duration::from_secs((config.interval_hours.max(1) as u64) * 3600);
             let should_run = match last_run {
                 None => true,
                 Some(t) => t.elapsed() >= interval,
@@ -916,7 +923,10 @@ mod tests {
         ];
         let prompt = build_dream_prompt(&messages);
         assert!(prompt.contains("记忆整合引擎"), "prompt 应含角色定位");
-        assert!(prompt.contains("用户: 我喜欢用 Rust"), "prompt 应含用户消息");
+        assert!(
+            prompt.contains("用户: 我喜欢用 Rust"),
+            "prompt 应含用户消息"
+        );
         assert!(prompt.contains("助手: 好的，记下了"), "prompt 应含助手消息");
         assert!(prompt.contains("JSON 数组"), "prompt 应要求 JSON 数组");
         assert!(prompt.contains("title"), "prompt 应含 title 字段说明");
@@ -955,7 +965,10 @@ mod tests {
         let memories = parse_dream_ai_output(raw);
         assert_eq!(memories.len(), 2);
         assert_eq!(memories[0].title, "偏好Rust");
-        assert_eq!(memories[0].tags, vec!["编程".to_string(), "Rust".to_string()]);
+        assert_eq!(
+            memories[0].tags,
+            vec!["编程".to_string(), "Rust".to_string()]
+        );
         assert_eq!(memories[1].content, "项目X已进入测试阶段");
     }
 

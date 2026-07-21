@@ -229,9 +229,7 @@ mod tests {
             sentinel_dirty: Arc::new(AtomicBool::new(false)),
             sentinel_notify: Arc::new(Notify::new()),
             sentinel_enabled: Arc::new(AtomicBool::new(false)),
-            mcp_manager: Arc::new(Mutex::new(
-                crate::agent::mcp::McpServerManager::new(),
-            )),
+            mcp_manager: Arc::new(Mutex::new(crate::agent::mcp::McpServerManager::new())),
             feishu_client: Arc::new(tokio::sync::Mutex::new(
                 crate::adapter::feishu::FeishuClient::new().unwrap(),
             )),

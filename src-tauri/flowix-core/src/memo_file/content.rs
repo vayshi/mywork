@@ -38,7 +38,7 @@ impl MemoFile {
             }
         }
 
-        tags.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        tags.sort_by_key(|a| a.name.to_lowercase());
         tags
     }
 
@@ -176,7 +176,7 @@ impl MemoFile {
         list.memos
             .iter()
             .find(|e| e.id == id)
-            .map(|e| MemoFile::index_entry_to_memo(e))
+            .map(MemoFile::index_entry_to_memo)
     }
 
     pub fn read_memo(&self, id: &str) -> Option<Memo> {

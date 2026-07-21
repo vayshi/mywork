@@ -15,7 +15,7 @@ use super::types::NotebookConfig;
 use super::MemoFile;
 
 pub(super) fn sqlite_to_io(error: rusqlite::Error) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::Other, error)
+    std::io::Error::other(error)
 }
 
 impl MemoFile {
@@ -82,10 +82,8 @@ impl MemoFile {
                 "#,
             )
             .map_err(sqlite_to_io)?;
-            conn.execute_batch(
-                "ALTER TABLE notebooks ADD COLUMN sort INTEGER NOT NULL DEFAULT 0;",
-            )
-            .map_err(sqlite_to_io)?;
+            conn.execute_batch("ALTER TABLE notebooks ADD COLUMN sort INTEGER NOT NULL DEFAULT 0;")
+                .map_err(sqlite_to_io)?;
         }
         conn.execute_batch(
             r#"
@@ -178,10 +176,12 @@ impl MemoFile {
             .map_err(sqlite_to_io)?;
         let configs = rows.collect::<Result<Vec<_>, _>>().map_err(sqlite_to_io)?;
 
-        *self
+        // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+        let mut cache = self
             .notebook_configs_cache
             .write()
-            .expect("notebook_configs_cache poisoned") = Some(configs.clone());
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        *cache = Some(configs.clone());
         Ok(configs)
     }
 
@@ -253,10 +253,12 @@ impl MemoFile {
 
         tx.commit().map_err(sqlite_to_io)?;
 
-        *self
+        // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+        let mut cache = self
             .notebook_configs_cache
             .write()
-            .expect("notebook_configs_cache poisoned") = Some(notebooks.to_vec());
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        *cache = Some(notebooks.to_vec());
         Ok(())
     }
 
@@ -268,11 +270,7 @@ impl MemoFile {
     pub fn next_notebook_sort(&self) -> std::io::Result<i64> {
         let conn = self.open_index_db()?;
         let max_sort: Option<i64> = conn
-            .query_row(
-                "SELECT MAX(sort) FROM notebooks",
-                [],
-                |row| row.get(0),
-            )
+            .query_row("SELECT MAX(sort) FROM notebooks", [], |row| row.get(0))
             .ok()
             .flatten();
         Ok(max_sort.map(|v| v + 10).unwrap_or(10))

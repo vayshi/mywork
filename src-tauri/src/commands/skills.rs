@@ -34,10 +34,10 @@ pub fn get_skills(state: State<AppState>) -> Result<Vec<Skill>, String> {
             // U3：capabilities / allowed_tools 在 DB 中存储为 JSON 字符串，此处反序列化为 Vec<String>
             let capabilities_str: Option<String> = row.get(8).ok();
             let allowed_tools_str: Option<String> = row.get(9).ok();
-            let capabilities = capabilities_str
-                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok());
-            let allowed_tools = allowed_tools_str
-                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok());
+            let capabilities =
+                capabilities_str.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok());
+            let allowed_tools =
+                allowed_tools_str.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok());
             Ok(Skill {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -188,13 +188,25 @@ pub fn debug_skills_state(state: State<AppState>) -> Result<String, String> {
         .unwrap_or(-1);
     // U3：DeepTutor 扩展字段统计
     let soul_count: i64 = db
-        .query_row("SELECT COUNT(*) FROM skills WHERE soul IS NOT NULL AND soul != ''", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM skills WHERE soul IS NOT NULL AND soul != ''",
+            [],
+            |r| r.get(0),
+        )
         .unwrap_or(-1);
     let capabilities_count: i64 = db
-        .query_row("SELECT COUNT(*) FROM skills WHERE capabilities IS NOT NULL AND capabilities != ''", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM skills WHERE capabilities IS NOT NULL AND capabilities != ''",
+            [],
+            |r| r.get(0),
+        )
         .unwrap_or(-1);
     let allowed_tools_count: i64 = db
-        .query_row("SELECT COUNT(*) FROM skills WHERE allowed_tools IS NOT NULL AND allowed_tools != ''", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM skills WHERE allowed_tools IS NOT NULL AND allowed_tools != ''",
+            [],
+            |r| r.get(0),
+        )
         .unwrap_or(-1);
     let skills_root = crate::db::get_setting_sync(&db, "skills_root").unwrap_or_default();
     let workspace_root = crate::db::get_setting_sync(&db, "workspace_root").unwrap_or_default();
@@ -974,8 +986,12 @@ fn parse_skill_extended_fields(
     let (fm_json, _body) = crate::fs::parse_frontmatter_internal(&content);
     let fm: serde_json::Value = serde_json::from_str(&fm_json).unwrap_or(serde_json::Value::Null);
     let soul = fm.get("soul").and_then(extract_frontmatter_string);
-    let capabilities = fm.get("capabilities").and_then(extract_frontmatter_string_array);
-    let allowed_tools = fm.get("allowed_tools").and_then(extract_frontmatter_string_array);
+    let capabilities = fm
+        .get("capabilities")
+        .and_then(extract_frontmatter_string_array);
+    let allowed_tools = fm
+        .get("allowed_tools")
+        .and_then(extract_frontmatter_string_array);
     (soul, capabilities, allowed_tools)
 }
 
@@ -1630,16 +1646,10 @@ mod tests {
         let f = write_temp_skill(content);
         let (soul, caps, tools) = parse_skill_extended_fields(f.path().to_str().unwrap());
         assert_eq!(soul.as_deref(), Some("你是一位严谨的研究助手"));
-        assert_eq!(
-            caps,
-            Some(vec!["chat".to_string(), "research".to_string()])
-        );
+        assert_eq!(caps, Some(vec!["chat".to_string(), "research".to_string()]));
         assert_eq!(
             tools,
-            Some(vec![
-                "search_kb_notes".to_string(),
-                "read_file".to_string()
-            ])
+            Some(vec!["search_kb_notes".to_string(), "read_file".to_string()])
         );
     }
 

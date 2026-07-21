@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   getProjects,
   createProject,
@@ -41,20 +41,26 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
   const { confirm, dialog } = useConfirm();
   const { notify } = useNotify();
 
-  // 项目列表变化（含增删/重载）后刷新健康度
+  // 项目列表变化（含增删/重载）后刷新健康度（防抖 300ms，避免批量操作引发 IPC 风暴）
   useEffect(() => {
-    getHealthScores()
-      .then((list) => setHealth(Object.fromEntries(list.map((h) => [h.project_id, h]))))
-      .catch((e) => { logger.warn('[projects] getHealthScores skipped:', e); });
+    const t = setTimeout(() => {
+      getHealthScores()
+        .then((list) => setHealth(Object.fromEntries(list.map((h) => [h.project_id, h]))))
+        .catch((e) => { logger.warn('[projects] getHealthScores skipped:', e); });
+    }, 300);
+    return () => clearTimeout(t);
   }, [projects]);
 
   // Open the create form when parent (Topbar / GlobalSearch) requests it
+  // 用 ref 持有 onConsumedCreate，避免内联函数引用变化导致 effect 频繁重执行
+  const onConsumedCreateRef = useRef(onConsumedCreate);
+  onConsumedCreateRef.current = onConsumedCreate;
   useEffect(() => {
     if (startCreating) {
       setShowForm(true);
-      onConsumedCreate?.();
+      onConsumedCreateRef.current?.();
     }
-  }, [startCreating, onConsumedCreate]);
+  }, [startCreating]);
 
   function openCreate() {
     setForm(EMPTY_FORM);

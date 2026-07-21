@@ -188,7 +188,10 @@ fn with_service<R>(
 }
 
 /// 拿写锁，直接以 `&MemoFile` 执行 reconcile 类操作（仅需 `&self`）。
-fn with_memo_file<R>(state: &AppState, f: impl FnOnce(&MemoFile) -> Result<R, String>) -> Result<R, String> {
+fn with_memo_file<R>(
+    state: &AppState,
+    f: impl FnOnce(&MemoFile) -> Result<R, String>,
+) -> Result<R, String> {
     let guard = state
         .knowledge
         .write()
@@ -267,10 +270,7 @@ pub async fn update_knowledge_note(
 
 /// 删除一篇知识笔记（.md 物理文件 + memo index 同步移除）。
 #[tauri::command]
-pub async fn delete_knowledge_note(
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<bool, String> {
+pub async fn delete_knowledge_note(state: State<'_, AppState>, id: String) -> Result<bool, String> {
     with_service(&state, |svc| {
         let deleted = svc.delete_memo(&id)?;
         Ok(deleted.file_removed)
@@ -474,10 +474,7 @@ pub fn read_kb_impl(state: &AppState, id: &str) -> Result<KnowledgeNoteContent, 
 /// `filter` 为可选模糊关键字，匹配标题（filename 去 `.md`）、摘要或任一标签；
 /// 传 `None`/空串则返回全部。客户端侧做子串匹配（flowix 的
 /// `list_memos_filtered` 自由文本 filter 不做内容匹配，见 §8 约定）。
-pub fn list_kb_impl(
-    state: &AppState,
-    filter: Option<&str>,
-) -> Result<Vec<KnowledgeNote>, String> {
+pub fn list_kb_impl(state: &AppState, filter: Option<&str>) -> Result<Vec<KnowledgeNote>, String> {
     with_service(state, |svc| {
         let memos = svc.list_all_memos(Some(DEFAULT_NOTEBOOK_ID));
         let notes: Vec<KnowledgeNote> = match filter {
@@ -618,10 +615,10 @@ pub fn rename_kb_tag_impl(
     dry_run: bool,
 ) -> Result<MoveTagReport, String> {
     // 规范化（与 flowix `normalize_tag_path` 同口径），便于在调用前给出友好错误。
-    let old_norm =
-        normalize_tag_path(old_tag).ok_or_else(|| format!("rename_kb_tag: invalid old_tag: `{old_tag}`"))?;
-    let new_norm =
-        normalize_tag_path(new_tag).ok_or_else(|| format!("rename_kb_tag: invalid new_tag: `{new_tag}`"))?;
+    let old_norm = normalize_tag_path(old_tag)
+        .ok_or_else(|| format!("rename_kb_tag: invalid old_tag: `{old_tag}`"))?;
+    let new_norm = normalize_tag_path(new_tag)
+        .ok_or_else(|| format!("rename_kb_tag: invalid new_tag: `{new_tag}`"))?;
 
     // no-op：old == new，返回空报告（成功，非错误）。
     if old_norm == new_norm {
@@ -889,11 +886,7 @@ mod tests {
             .unwrap()
             .id;
         let err = edit_kb_impl(&state, &id, "repeat", "changed", false).unwrap_err();
-        assert!(
-            err.contains("matched"),
-            "多次匹配应返回 Conflict: {}",
-            err
-        );
+        assert!(err.contains("matched"), "多次匹配应返回 Conflict: {}", err);
     }
 
     #[test]
@@ -938,8 +931,20 @@ mod tests {
     #[test]
     fn list_kb_impl_filters_by_substring() {
         let (_temp, state) = kb_test_state();
-        create_kb_impl(&state, "苹果笔记", "# 苹果笔记\n\nfruit", &["水果".to_string()]).unwrap();
-        create_kb_impl(&state, "香蕉笔记", "# 香蕉笔记\n\nfruit", &["水果".to_string()]).unwrap();
+        create_kb_impl(
+            &state,
+            "苹果笔记",
+            "# 苹果笔记\n\nfruit",
+            &["水果".to_string()],
+        )
+        .unwrap();
+        create_kb_impl(
+            &state,
+            "香蕉笔记",
+            "# 香蕉笔记\n\nfruit",
+            &["水果".to_string()],
+        )
+        .unwrap();
         create_kb_impl(&state, "无关笔记", "# 无关笔记\n\nother", &[]).unwrap();
 
         let all = list_kb_impl(&state, None).unwrap();
@@ -1068,7 +1073,10 @@ mod tests {
     fn compose_then_derive_title_must_not_return_frontmatter_dashes() {
         // 复现 create_kb_impl 内部路径：final_body = compose_note_markdown(body, tags)
         let final_body = compose_note_markdown("# 我的项目笔记\n\n正文", &["标签".to_string()]);
-        assert!(final_body.starts_with("---\n"), "compose 应在顶部注入 frontmatter");
+        assert!(
+            final_body.starts_with("---\n"),
+            "compose 应在顶部注入 frontmatter"
+        );
         let title = derive_title(&final_body);
         assert_ne!(
             title, "---",
@@ -1105,11 +1113,7 @@ mod tests {
         let note = create_kb_impl(&state, "待删", "# 待删\n\n内容", &[]).unwrap();
         let id = note.id.clone();
         let filename = note.filename.clone();
-        let path = temp
-            .path()
-            .join("knowledge")
-            .join("vault")
-            .join(&filename);
+        let path = temp.path().join("knowledge").join("vault").join(&filename);
         assert!(path.exists(), "删除前应存在");
 
         let result = delete_kb_note_impl(&state, &id).unwrap();
@@ -1208,10 +1212,9 @@ mod tests {
         assert!(report
             .renamed_tags
             .contains(&("旅行/泰国".to_string(), "中国/泰国".to_string())));
-        assert!(report.renamed_tags.contains(&(
-            "旅行/泰国/曼谷".to_string(),
-            "中国/泰国/曼谷".to_string()
-        )));
+        assert!(report
+            .renamed_tags
+            .contains(&("旅行/泰国/曼谷".to_string(), "中国/泰国/曼谷".to_string())));
 
         // 磁盘未落盘：重读 body 仍含旧 tag
         let body_after = read_kb_impl(&state, &n1.id).unwrap().body;
@@ -1253,10 +1256,7 @@ mod tests {
         // n1 tag → 中国/泰国；n2 tag → 中国/泰国/曼谷；其它不变
         let r1 = read_kb_impl(&state, &n1.id).unwrap();
         assert!(r1.body.contains("#中国/泰国"), "n1 应含新 tag");
-        assert!(
-            !r1.body.contains("#旅行/泰国"),
-            "n1 旧 tag 应被改写"
-        );
+        assert!(!r1.body.contains("#旅行/泰国"), "n1 旧 tag 应被改写");
         let r2 = read_kb_impl(&state, &n2.id).unwrap();
         assert!(r2.body.contains("#中国/泰国/曼谷"), "n2 子树应同步");
 
@@ -1307,11 +1307,7 @@ mod tests {
         )
         .unwrap();
         let err = rename_kb_tag_impl(&state, "旅行/泰国", "中国/泰国", false).unwrap_err();
-        assert!(
-            err.contains("already exists"),
-            "new 已存在应报错: {}",
-            err
-        );
+        assert!(err.contains("already exists"), "new 已存在应报错: {}", err);
     }
 
     /// rename_kb_note_impl：不存在的 id → Err(NotFound)（破坏性操作须明确失败而非误改）。
@@ -1333,20 +1329,13 @@ mod tests {
         let (temp, state) = kb_test_state();
         let note = create_kb_impl(&state, "按名删", "# 按名删\n\n内容", &[]).unwrap();
         let filename = note.filename.clone();
-        let path = temp
-            .path()
-            .join("knowledge")
-            .join("vault")
-            .join(&filename);
+        let path = temp.path().join("knowledge").join("vault").join(&filename);
         assert!(path.exists(), "删除前应存在");
 
         // 以 filename 而非 id 调用
         let result = delete_kb_note_impl(&state, &filename).unwrap();
         assert_eq!(result.filename, filename);
         assert!(result.file_removed);
-        assert!(
-            !path.exists(),
-            "以 filename 删除后物理文件应消失"
-        );
+        assert!(!path.exists(), "以 filename 删除后物理文件应消失");
     }
 }

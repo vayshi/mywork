@@ -12,14 +12,10 @@ use tauri::{AppHandle, Manager, State};
 /// 添加新工具需在此扩展并同步前端类型。
 const ALLOWED_CLI_TOOLS: &[&str] = &[
     // AI CLI
-    "claude", "codex", "opencode", "gemini",
-    // 版本控制
-    "git",
-    // Node 生态
-    "node", "npm", "npx", "pnpm",
-    // Python 生态
-    "python", "python3", "pip",
-    // 搜索/文件工具
+    "claude", "codex", "opencode", "gemini", // 版本控制
+    "git",    // Node 生态
+    "node", "npm", "npx", "pnpm", // Python 生态
+    "python", "python3", "pip", // 搜索/文件工具
     "rg", "fd", "where", "which",
 ];
 
@@ -140,7 +136,12 @@ pub fn git_status(state: State<AppState>, repo_path: String) -> Result<GitStatus
     let (ahead, behind) = if branch != "unknown" && !branch.is_empty() {
         let ab = std::process::Command::new("git")
             .args(hooks_disable)
-            .args(["rev-list", "--left-right", "--count", &format!("{}...@{{u}}", branch)])
+            .args([
+                "rev-list",
+                "--left-right",
+                "--count",
+                &format!("{}...@{{u}}", branch),
+            ])
             .current_dir(dir)
             .output()
             .ok()
@@ -150,8 +151,14 @@ pub fn git_status(state: State<AppState>, repo_path: String) -> Result<GitStatus
                 }
                 let s = String::from_utf8_lossy(&o.stdout);
                 let mut parts = s.split_whitespace();
-                let a = parts.next().and_then(|x| x.parse::<i32>().ok()).unwrap_or(0);
-                let b = parts.next().and_then(|x| x.parse::<i32>().ok()).unwrap_or(0);
+                let a = parts
+                    .next()
+                    .and_then(|x| x.parse::<i32>().ok())
+                    .unwrap_or(0);
+                let b = parts
+                    .next()
+                    .and_then(|x| x.parse::<i32>().ok())
+                    .unwrap_or(0);
                 Some((a, b))
             })
             .unwrap_or((0, 0));
@@ -367,8 +374,8 @@ pub fn get_context(state: State<AppState>) -> Result<AppContext, String> {
 // ═══════ AI PROVIDER CONFIG ═══════
 
 use crate::adapter::{
-    first_available_provider, list_provider_presets, RllmProtocol, RllmProvider,
-    RllmProviderConfig, ProviderPreset,
+    first_available_provider, list_provider_presets, ProviderPreset, RllmProtocol, RllmProvider,
+    RllmProviderConfig,
 };
 use serde::Deserialize;
 
@@ -488,16 +495,18 @@ pub async fn test_provider_connection(config: ProviderConfig) -> Result<String, 
                 );
                 format!("构造 LLM Provider 失败: {}", e)
             })?;
-            return provider.ping().await.map(|_| {
-                format!("✅ {} 连接成功（模型: {}）", config.provider, config.model)
-            }).map_err(|e| {
-                log::error!(
-                    "[system] test_provider_connection ping failed: provider={} error={}",
-                    config.provider,
-                    e
-                );
-                format!("❌ {} 连接失败: {}", config.provider, e)
-            });
+            return provider
+                .ping()
+                .await
+                .map(|_| format!("✅ {} 连接成功（模型: {}）", config.provider, config.model))
+                .map_err(|e| {
+                    log::error!(
+                        "[system] test_provider_connection ping failed: provider={} error={}",
+                        config.provider,
+                        e
+                    );
+                    format!("❌ {} 连接失败: {}", config.provider, e)
+                });
         }
         return Err(format!(
             "未知 provider: {}（无法确定协议）",
@@ -610,12 +619,10 @@ pub async fn test_feishu_connection(config: FeishuConfig) -> Result<String, Stri
         "[system] test_feishu_connection: app_id={}",
         config.app_id.as_deref().unwrap_or("(empty)")
     );
-    FeishuClient::test_connection(&config)
-        .await
-        .map_err(|e| {
-            log::error!("[system] test_feishu_connection failed: error={}", e);
-            e
-        })
+    FeishuClient::test_connection(&config).await.map_err(|e| {
+        log::error!("[system] test_feishu_connection failed: error={}", e);
+        e
+    })
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -847,10 +854,7 @@ fn query_cost_summary(
 
 /// 查询累计成本汇总（按 period 过滤，按模型分组）。
 #[tauri::command]
-pub fn get_cost_summary(
-    state: State<AppState>,
-    period: String,
-) -> Result<CostSummary, String> {
+pub fn get_cost_summary(state: State<AppState>, period: String) -> Result<CostSummary, String> {
     let db = state.db.lock().map_err(|e| {
         log::error!("[system] get_cost_summary db lock failed: error={}", e);
         e.to_string()
@@ -898,7 +902,10 @@ fn query_tool_call_stats(
             })
         })
         .map_err(|e| {
-            log::error!("[system] query_tool_call_stats query_map failed: error={}", e);
+            log::error!(
+                "[system] query_tool_call_stats query_map failed: error={}",
+                e
+            );
             e.to_string()
         })?;
 
@@ -1141,11 +1148,59 @@ mod tests {
     fn test_query_cost_summary_aggregates_by_model() {
         let conn = setup_test_db_with_log();
         // 第 1 次 LLM 调用（gpt-4o，100/20 tokens）→ 2 个 tool_call 行
-        insert_log(&conn, &ToolCallLogFixture { id: "r1", llm_call_id: "llm-1", tool_name: "search_kb", success: 1, duration_ms: 15, tokens_in: 100, tokens_out: 20, model: "gpt-4o" });
-        insert_log(&conn, &ToolCallLogFixture { id: "r2", llm_call_id: "llm-1", tool_name: "list_projects", success: 1, duration_ms: 8, tokens_in: 100, tokens_out: 20, model: "gpt-4o" });
+        insert_log(
+            &conn,
+            &ToolCallLogFixture {
+                id: "r1",
+                llm_call_id: "llm-1",
+                tool_name: "search_kb",
+                success: 1,
+                duration_ms: 15,
+                tokens_in: 100,
+                tokens_out: 20,
+                model: "gpt-4o",
+            },
+        );
+        insert_log(
+            &conn,
+            &ToolCallLogFixture {
+                id: "r2",
+                llm_call_id: "llm-1",
+                tool_name: "list_projects",
+                success: 1,
+                duration_ms: 8,
+                tokens_in: 100,
+                tokens_out: 20,
+                model: "gpt-4o",
+            },
+        );
         // 第 2 次 LLM 调用（claude-3-5-sonnet，200/40 tokens）→ 2 个 tool_call 行
-        insert_log(&conn, &ToolCallLogFixture { id: "r3", llm_call_id: "llm-2", tool_name: "read_kb_note", success: 1, duration_ms: 30, tokens_in: 200, tokens_out: 40, model: "claude-3-5-sonnet" });
-        insert_log(&conn, &ToolCallLogFixture { id: "r4", llm_call_id: "llm-2", tool_name: "create_kb_note", success: 0, duration_ms: 50, tokens_in: 200, tokens_out: 40, model: "claude-3-5-sonnet" });
+        insert_log(
+            &conn,
+            &ToolCallLogFixture {
+                id: "r3",
+                llm_call_id: "llm-2",
+                tool_name: "read_kb_note",
+                success: 1,
+                duration_ms: 30,
+                tokens_in: 200,
+                tokens_out: 40,
+                model: "claude-3-5-sonnet",
+            },
+        );
+        insert_log(
+            &conn,
+            &ToolCallLogFixture {
+                id: "r4",
+                llm_call_id: "llm-2",
+                tool_name: "create_kb_note",
+                success: 0,
+                duration_ms: 50,
+                tokens_in: 200,
+                tokens_out: 40,
+                model: "claude-3-5-sonnet",
+            },
+        );
 
         let pricing = default_pricing();
         let summary = query_cost_summary(&conn, "all", &pricing).unwrap();
@@ -1193,11 +1248,59 @@ mod tests {
     fn test_query_tool_call_stats_groups_by_tool_name() {
         let conn = setup_test_db_with_log();
         // search_kb: 2 成功 + 1 失败，耗时 15/25/40
-        insert_log(&conn, &ToolCallLogFixture { id: "r1", llm_call_id: "llm-1", tool_name: "search_kb", success: 1, duration_ms: 15, tokens_in: 100, tokens_out: 20, model: "gpt-4o" });
-        insert_log(&conn, &ToolCallLogFixture { id: "r2", llm_call_id: "llm-1", tool_name: "search_kb", success: 1, duration_ms: 25, tokens_in: 100, tokens_out: 20, model: "gpt-4o" });
-        insert_log(&conn, &ToolCallLogFixture { id: "r3", llm_call_id: "llm-2", tool_name: "search_kb", success: 0, duration_ms: 40, tokens_in: 100, tokens_out: 20, model: "gpt-4o" });
+        insert_log(
+            &conn,
+            &ToolCallLogFixture {
+                id: "r1",
+                llm_call_id: "llm-1",
+                tool_name: "search_kb",
+                success: 1,
+                duration_ms: 15,
+                tokens_in: 100,
+                tokens_out: 20,
+                model: "gpt-4o",
+            },
+        );
+        insert_log(
+            &conn,
+            &ToolCallLogFixture {
+                id: "r2",
+                llm_call_id: "llm-1",
+                tool_name: "search_kb",
+                success: 1,
+                duration_ms: 25,
+                tokens_in: 100,
+                tokens_out: 20,
+                model: "gpt-4o",
+            },
+        );
+        insert_log(
+            &conn,
+            &ToolCallLogFixture {
+                id: "r3",
+                llm_call_id: "llm-2",
+                tool_name: "search_kb",
+                success: 0,
+                duration_ms: 40,
+                tokens_in: 100,
+                tokens_out: 20,
+                model: "gpt-4o",
+            },
+        );
         // list_projects: 1 成功，耗时 8
-        insert_log(&conn, &ToolCallLogFixture { id: "r4", llm_call_id: "llm-2", tool_name: "list_projects", success: 1, duration_ms: 8, tokens_in: 100, tokens_out: 20, model: "gpt-4o" });
+        insert_log(
+            &conn,
+            &ToolCallLogFixture {
+                id: "r4",
+                llm_call_id: "llm-2",
+                tool_name: "list_projects",
+                success: 1,
+                duration_ms: 8,
+                tokens_in: 100,
+                tokens_out: 20,
+                model: "gpt-4o",
+            },
+        );
 
         let stats = query_tool_call_stats(&conn, "all").unwrap();
 
@@ -1206,7 +1309,10 @@ mod tests {
         assert_eq!(stats[0].tool_name, "search_kb");
         assert_eq!(stats[0].success_count, 2);
         assert_eq!(stats[0].failure_count, 1);
-        assert!((stats[0].avg_duration_ms - 26.6667).abs() < 0.01, "avg = (15+25+40)/3");
+        assert!(
+            (stats[0].avg_duration_ms - 26.6667).abs() < 0.01,
+            "avg = (15+25+40)/3"
+        );
         assert_eq!(stats[0].capability, "", "capability 占位应为空字符串");
 
         assert_eq!(stats[1].tool_name, "list_projects");
@@ -1259,7 +1365,19 @@ mod tests {
     #[test]
     fn test_cost_summary_uses_custom_pricing() {
         let conn = setup_test_db_with_log();
-        insert_log(&conn, &ToolCallLogFixture { id: "r1", llm_call_id: "llm-1", tool_name: "search_kb", success: 1, duration_ms: 15, tokens_in: 1_000_000, tokens_out: 0, model: "custom-model" });
+        insert_log(
+            &conn,
+            &ToolCallLogFixture {
+                id: "r1",
+                llm_call_id: "llm-1",
+                tool_name: "search_kb",
+                success: 1,
+                duration_ms: 15,
+                tokens_in: 1_000_000,
+                tokens_out: 0,
+                model: "custom-model",
+            },
+        );
 
         let mut custom = HashMap::new();
         custom.insert(

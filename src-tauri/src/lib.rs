@@ -3,9 +3,9 @@ mod agent;
 mod commands;
 mod db;
 mod fs;
+mod knowledge_core;
 mod logger;
 mod wiki;
-mod knowledge_core;
 
 use db::AppState;
 use log::LevelFilter;
@@ -91,9 +91,8 @@ pub fn run() {
             {
                 log::error!("[boot] ensure default knowledge notebook failed: {}", e);
             }
-            kb_memo_file.set_current_notebook(Some(
-                crate::knowledge_core::DEFAULT_NOTEBOOK_ID.to_string(),
-            ));
+            kb_memo_file
+                .set_current_notebook(Some(crate::knowledge_core::DEFAULT_NOTEBOOK_ID.to_string()));
             let knowledge = Arc::new(RwLock::new(kb_memo_file));
 
             app.manage(AppState {
@@ -101,9 +100,7 @@ pub fn run() {
                 sentinel_dirty: Arc::new(AtomicBool::new(false)),
                 sentinel_notify: Arc::new(Notify::new()),
                 sentinel_enabled: Arc::new(AtomicBool::new(sentinel_on)),
-                mcp_manager: Arc::new(std::sync::Mutex::new(
-                    agent::mcp::McpServerManager::new(),
-                )),
+                mcp_manager: Arc::new(std::sync::Mutex::new(agent::mcp::McpServerManager::new())),
                 // 飞书 Client：构造时仅创建 reqwest::Client（30s 超时），不发任何网络请求。
                 // 使用 tokio::sync::Mutex 允许 dispatch 跨 await 持有锁（FeishuClient 方法均为 async）。
                 feishu_client: Arc::new(tokio::sync::Mutex::new(
@@ -313,5 +310,8 @@ pub fn run() {
             commands::system::set_model_pricing_config,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Personal OS");
+        .unwrap_or_else(|e| {
+            log::error!("[boot] tauri run failed: {}", e);
+            std::process::exit(1);
+        });
 }

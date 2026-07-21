@@ -110,21 +110,20 @@ export default function Pomodoro() {
       clearTick();
       return;
     }
+    // 计时器仅做纯 state 递减，副作用（结束流程）由独立 useEffect 监听 remaining===0 触发
     intervalRef.current = setInterval(() => {
-      setRemaining((prev) => {
-        if (prev <= 1) {
-          clearTick();
-          setRunning(false);
-          setDone(true);
-          const elapsed = FOCUS_MINUTES * 60;
-          void finalizeSession(elapsed);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setRemaining((prev) => Math.max(0, prev - 1));
     }, 1000);
     return clearTick;
-  }, [running, finalizeSession]);
+  }, [running]);
+
+  // 监听倒计时归零，触发结束流程（避免在 setState updater 内执行副作用）
+  useEffect(() => {
+    if (remaining !== 0 || !running) return;
+    setRunning(false);
+    setDone(true);
+    void finalizeSession(FOCUS_MINUTES * 60);
+  }, [remaining, running, finalizeSession]);
 
   const handleStart = () => {
     if (running) return;

@@ -40,8 +40,18 @@ const TEXT_RESPONSE_TOOL_NAME: &str = "(text_response)";
 /// `filter_tools_by_capability` 会自动追加 destructive 工具子集。
 /// 关键词保守、可配置（Phase 2 可移至 settings 表由用户自定义）。
 const DESTRUCTIVE_KEYWORDS: &[&str] = &[
-    "删除", "移除", "清空", "清理", "重命名", "改名", "修改笔记", "批量改",
-    "delete", "remove", "rename", "clear",
+    "删除",
+    "移除",
+    "清空",
+    "清理",
+    "重命名",
+    "改名",
+    "修改笔记",
+    "批量改",
+    "delete",
+    "remove",
+    "rename",
+    "clear",
 ];
 
 /// U2：显式 capability 前缀指令列表。
@@ -266,7 +276,15 @@ async fn run_agent_loop(
             // 无工具调用，追加最终 assistant 消息并退出
             messages.push(Message::assistant(&text));
             // U4：纯文本响应也写入 tool_calls_log（tool_name='(text_response)'），记录 usage
-            log_tool_calls(state, iter, &uuid::Uuid::new_v4().to_string(), &[], &[], &text, usage.as_ref());
+            log_tool_calls(
+                state,
+                iter,
+                &uuid::Uuid::new_v4().to_string(),
+                &[],
+                &[],
+                &text,
+                usage.as_ref(),
+            );
             log::info!(
                 "[agent] loop done: iterations={} final_text_len={}",
                 iter,
@@ -452,7 +470,10 @@ fn log_tool_calls(
                 estimated,
             ],
         ) {
-            log::warn!("[agent] log_tool_calls insert text_response failed: error={}", e);
+            log::warn!(
+                "[agent] log_tool_calls insert text_response failed: error={}",
+                e
+            );
         }
         return;
     }
@@ -531,16 +552,21 @@ fn build_system_prompt(kb_hits: &[crate::commands::knowledge::KbHit]) -> String 
 
     // T4：本地 Markdown 知识库笔记工具说明（与上方「业务知识库」是两套独立系统）。
     prompt.push_str("\n## 本地 Markdown 知识库笔记\n\n");
-    prompt.push_str("除上方「业务知识库」外，你还可以直接读写本地 Markdown 笔记（两套系统相互独立）：\n");
+    prompt.push_str(
+        "除上方「业务知识库」外，你还可以直接读写本地 Markdown 笔记（两套系统相互独立）：\n",
+    );
     prompt.push_str("- `search_kb_notes`：搜索笔记内容（flowix CJK bigram 倒排，中文效果好）\n");
     prompt.push_str("- `read_kb_note`：读取某篇笔记的完整 Markdown（参数为笔记 id）\n");
     prompt.push_str("- `list_kb_notes`：列出笔记（可按关键字过滤标题/摘要/标签）\n");
-    prompt.push_str("- `create_kb_note`：新建一篇笔记（body 可含 Markdown，append-only 最低风险）\n");
+    prompt
+        .push_str("- `create_kb_note`：新建一篇笔记（body 可含 Markdown，append-only 最低风险）\n");
     prompt.push_str("- `edit_kb_note`：精确串替换修改笔记（类 Claude Code Edit）。修改前务必先 `read_kb_note` 拿到真实 id 与最新正文，再做精确子串替换；不要凭空重写整篇。\n");
     prompt.push_str("- `delete_kb_note`：删除一篇笔记（破坏性、不可逆）。必须带 `confirm: true` 才会真正删除；调用前务必先 `read_kb_note` 确认目标。\n");
     prompt.push_str("- `rename_kb_note`：重命名一篇笔记（改标题 → 改 .md 文件名，id 不变）。先 `read_kb_note` 确认目标。\n");
     prompt.push_str("- `rename_kb_tag`：按路径式 tag（如 `旅行/泰国`）整棵子树重命名。务必先以 `dry_run: true` 预览将被改写的笔记清单与 tag 映射，确认无误后再以 `dry_run: false` 提交。\n");
-    prompt.push_str("注意：不要凭空猜测笔记 id，先用 search_kb_notes / list_kb_notes 拿到真实 id 再操作。\n");
+    prompt.push_str(
+        "注意：不要凭空猜测笔记 id，先用 search_kb_notes / list_kb_notes 拿到真实 id 再操作。\n",
+    );
     prompt.push_str("破坏性操作 `delete_kb_note` / `rename_kb_note` / `rename_kb_tag` 现已提供但不可逆，仅当用户在对话中明确要求时才调用，且必须先 `read`/`list`/`search` 确认目标与受影响范围：\n");
     prompt.push_str("- `delete_kb_note` 必须带 `confirm: true` 才会真正删除；\n");
     prompt.push_str("- `rename_kb_tag` 务必先以 `dry_run: true` 预览将被改写的笔记清单与 tag 映射，确认无误后再以 `dry_run: false` 提交。\n");
@@ -549,7 +575,9 @@ fn build_system_prompt(kb_hits: &[crate::commands::knowledge::KbHit]) -> String 
     prompt.push_str("\n## 工具能力分组（Capability）\n\n");
     prompt.push_str("工具按能力分组，默认场景下破坏性工具（delete/rename_kb_*）不会暴露给你。如需调用破坏性工具：\n");
     prompt.push_str("- 在消息中明确说明删除/重命名/改名意图（如\"帮我删除笔记 X\"），系统会自动暴露相关工具；\n");
-    prompt.push_str("- 或使用 `/destructive ` 前缀强制暴露全部工具（如 `/destructive 删除笔记 X`）。\n");
+    prompt.push_str(
+        "- 或使用 `/destructive ` 前缀强制暴露全部工具（如 `/destructive 删除笔记 X`）。\n",
+    );
     prompt.push_str("- `/research ` 前缀仅暴露只读笔记工具；`/communication ` 前缀仅暴露业务查询 + 飞书工具。\n");
     prompt.push_str("如需破坏性操作但工具不可见，请明确告知用户改用上述前缀或关键词。\n");
 
@@ -627,10 +655,7 @@ mod tests {
         assert!(prompt.contains("delete_kb_note"), "应提及 delete_kb_note");
         assert!(prompt.contains("rename_kb_note"), "应提及 rename_kb_note");
         assert!(prompt.contains("rename_kb_tag"), "应提及 rename_kb_tag");
-        assert!(
-            prompt.contains("破坏性操作"),
-            "应提示破坏性操作护栏"
-        );
+        assert!(prompt.contains("破坏性操作"), "应提示破坏性操作护栏");
         assert!(
             prompt.contains("confirm"),
             "应提示 delete_kb_note 需 confirm:true"
@@ -765,13 +790,20 @@ mod tests {
         let names: Vec<&str> = filtered.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"search_kb"), "chat 应保留");
         assert!(names.contains(&"search_kb_notes"), "research 应保留");
-        assert!(names.contains(&"feishu_send_message"), "communication 应保留");
+        assert!(
+            names.contains(&"feishu_send_message"),
+            "communication 应保留"
+        );
         assert!(names.contains(&"mcp__fs__read_file"), "mcp 应保留");
         assert!(
             !names.contains(&"delete_kb_note"),
             "destructive 默认应被剔除"
         );
-        assert_eq!(filtered.len(), 4, "应保留 4 个工具（剔除 1 个 destructive）");
+        assert_eq!(
+            filtered.len(),
+            4,
+            "应保留 4 个工具（剔除 1 个 destructive）"
+        );
     }
 
     /// U2 Happy path：`/destructive ` 前缀返回全部工具。
@@ -794,7 +826,10 @@ mod tests {
         assert!(names.contains(&"search_kb_notes"), "research 应保留");
         assert!(names.contains(&"mcp__fs__read_file"), "mcp 应保留");
         assert!(!names.contains(&"delete_kb_note"), "destructive 应剔除");
-        assert!(!names.contains(&"feishu_send_message"), "communication 应剔除");
+        assert!(
+            !names.contains(&"feishu_send_message"),
+            "communication 应剔除"
+        );
         assert_eq!(filtered.len(), 3);
     }
 
@@ -805,7 +840,10 @@ mod tests {
         let filtered = filter_tools_by_capability(&tools, "/communication 发送飞书消息");
         let names: Vec<&str> = filtered.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"search_kb"), "chat 应保留");
-        assert!(names.contains(&"feishu_send_message"), "communication 应保留");
+        assert!(
+            names.contains(&"feishu_send_message"),
+            "communication 应保留"
+        );
         assert!(names.contains(&"mcp__fs__read_file"), "mcp 应保留");
         assert!(!names.contains(&"delete_kb_note"), "destructive 应剔除");
         assert!(!names.contains(&"search_kb_notes"), "research 应剔除");
@@ -831,7 +869,10 @@ mod tests {
         let tools = sample_tools_for_filter();
         let filtered = filter_tools_by_capability(&tools, "把这个笔记重命名一下");
         let names: Vec<&str> = filtered.iter().map(|t| t.name.as_str()).collect();
-        assert!(names.contains(&"delete_kb_note"), "含'重命名'应追加 destructive");
+        assert!(
+            names.contains(&"delete_kb_note"),
+            "含'重命名'应追加 destructive"
+        );
     }
 
     /// U2 Happy path：启发式关键词"rename"命中（英文，大小写不敏感）。
@@ -840,7 +881,10 @@ mod tests {
         let tools = sample_tools_for_filter();
         let filtered = filter_tools_by_capability(&tools, "Please RENAME this note");
         let names: Vec<&str> = filtered.iter().map(|t| t.name.as_str()).collect();
-        assert!(names.contains(&"delete_kb_note"), "含'RENAME'（大小写不敏感）应追加 destructive");
+        assert!(
+            names.contains(&"delete_kb_note"),
+            "含'RENAME'（大小写不敏感）应追加 destructive"
+        );
     }
 
     /// U2 Edge case：空工具列表输入 → 空输出。
@@ -857,7 +901,9 @@ mod tests {
         let filtered = filter_tools_by_capability(&tools, "");
         assert_eq!(filtered.len(), 4, "空消息应默认剔除 destructive，保留 4 个");
         assert!(
-            !filtered.iter().any(|t| t.capability == capability::DESTRUCTIVE),
+            !filtered
+                .iter()
+                .any(|t| t.capability == capability::DESTRUCTIVE),
             "空消息不应触发 destructive"
         );
     }
@@ -869,7 +915,10 @@ mod tests {
         assert!(prompt.contains("工具能力分组"), "应包含 capability 说明段");
         assert!(prompt.contains("/destructive"), "应提及 /destructive 前缀");
         assert!(prompt.contains("/research"), "应提及 /research 前缀");
-        assert!(prompt.contains("/communication"), "应提及 /communication 前缀");
+        assert!(
+            prompt.contains("/communication"),
+            "应提及 /communication 前缀"
+        );
         // 原有断言不应被破坏
         assert!(prompt.contains("Personal OS"));
         assert!(prompt.contains("search_kb_notes"));
@@ -925,7 +974,15 @@ mod tests {
         };
         let llm_call_id = "llm-uuid-test-1";
 
-        log_tool_calls(&state, 1, llm_call_id, &tool_calls, &outcomes, "text", Some(&usage));
+        log_tool_calls(
+            &state,
+            1,
+            llm_call_id,
+            &tool_calls,
+            &outcomes,
+            "text",
+            Some(&usage),
+        );
 
         let db = state.db.lock().unwrap();
         let count: i64 = db
@@ -1027,15 +1084,7 @@ mod tests {
             duration_ms: 5,
         }];
 
-        log_tool_calls(
-            &state,
-            1,
-            "llm-no-usage",
-            &[call],
-            &outcomes,
-            "",
-            None,
-        );
+        log_tool_calls(&state, 1, "llm-no-usage", &[call], &outcomes, "", None);
 
         let db = state.db.lock().unwrap();
         let (tokens_in, tokens_out, model, estimated): (i64, i64, String, i64) = db

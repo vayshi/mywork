@@ -56,6 +56,13 @@ export default function TodoCard({ card, dragContext }: TodoCardProps) {
     setContent(parseContent(card.content));
   }, [card.id, card.content]);
 
+  // 卸载时清理 saveTimer，避免组件卸载后仍触发 IPC 调用
+  useEffect(() => {
+    return () => {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+    };
+  }, []);
+
   const items = content.items ?? [];
   const draggable = dragContext?.sectionType === 'todo';
   const [isDragOver, setIsDragOver] = useState(false);

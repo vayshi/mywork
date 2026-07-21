@@ -3,8 +3,8 @@
 //! ## v3 模块拆分 (2026/06 重构)
 //!
 //! - [`mod@types`]       — 公开 DTO (Memo / Notebook / TodoItem / MemoTag /
-//!                         NotebookConfig / MemoIndexFile / MemoIndexEntry /
-//!                         MemoTodoEntry / MemoMetadataFile)
+//!   NotebookConfig / MemoIndexFile / MemoIndexEntry /
+//!   MemoTodoEntry / MemoMetadataFile)
 //! - [`mod@frontmatter`] — YAML frontmatter 解析 (`extract_body_content`)
 //! - [`mod@derivation`]  — 派生字段 (preview / tags / todos) 提取
 //! - [`mod@time`]        — 列表过滤 (thisWeek / thisMonth) 用的时间边界
@@ -12,9 +12,9 @@
 //! - [`mod@index_store`]  — `memo index` / `todo metadata` IO + sync 维护
 //! - [`mod@content`]     — .md 文件读取 + 列表过滤 (只读 API)
 //! - [`mod@ops`]         — Memo CRUD 原语 (`create_memo` / `rename_memo` /
-//!                         `write_memo` / `delete_memo` / `register_*` /
-//!                         `reconcile_with_disk` / `reconcile_with_disk_bidirectional` /
-//!                         `reload_memo_from_disk`)
+//!   `write_memo` / `delete_memo` / `register_*` /
+//!   `reconcile_with_disk` / `reconcile_with_disk_bidirectional` /
+//!   `reload_memo_from_disk`)
 //! - [`mod@registration`] — 占位, 实现全部在 [`mod@ops`]
 //!
 //! ## v3 — `filename` 作为磁盘文件名
@@ -80,7 +80,7 @@ pub use versions::{
 /// 字段:
 /// - `config_dir`: 用户配置目录 (`~/.flowix/`). 笔记本注册表 + memo index
 ///   + todo metadata 都存放在 `<config_dir>/index.db` 关联的 SQLite 文件里
-///   (分别走 [`MemoFile::get_index_db_path`] / `<notebook>/.metadata/` 派生)。
+///     (分别走 [`MemoFile::get_index_db_path`] / `<notebook>/.metadata/` 派生)。
 /// - `current_notebook_id`: 当前活跃 notebook id, `None` 表示走默认。
 /// - `index_cache`: 当前 notebook memo index 的内存缓存。读路径先查询 SQLite
 ///   `memo_index_state.last_updated`，只有版本一致才复用，保证其他进程写入可见。
@@ -143,6 +143,7 @@ impl MemoFile {
         std::fs::create_dir_all(&self.config_dir)?;
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(self.config_dir.join(".memo-write.lock"))?;
@@ -154,8 +155,11 @@ impl MemoFile {
         // 切 notebook 时 DB 查询上下文会变, 旧 cache
         // 不再有效, 必须失效。 同 id 重复设置 (steady state) 时
         // cache 仍然有效, 这里用 `get_mut` 拿到独占访问再判断, 避免无谓清空。
+        // `get_mut` 返回 `LockResult<&mut T>`，锁中毒时返回 `Err`，跳过清空避免 panic。
         if self.current_notebook_id != id {
-            *self.index_cache.get_mut().expect("index_cache poisoned") = None;
+            if let Ok(slot) = self.index_cache.get_mut() {
+                *slot = None;
+            }
         }
         self.current_notebook_id = id;
     }

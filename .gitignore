@@ -2,6 +2,7 @@ node_modules/
 dist/
 .qa-dist/
 src-tauri/target/
+src-tauri/flowix-core/target/
 Personal OS.exe
 Personal OS.exe.WebView2/
 *.log

@@ -119,10 +119,7 @@ impl FeishuClient {
     /// 调用飞书内部接口 `POST /open-apis/auth/v3/app_access_token/internal`，
     /// 请求体 `{ app_id, app_secret }`，响应体 `{ code, msg, app_access_token, expire }`。
     /// `expire` 单位为秒；缓存过期时间 = `now + expire - 5min`（提前 5 分钟刷新）。
-    pub async fn get_app_access_token(
-        &mut self,
-        config: &FeishuConfig,
-    ) -> Result<String, String> {
+    pub async fn get_app_access_token(&mut self, config: &FeishuConfig) -> Result<String, String> {
         // 1. 检查缓存：token 存在且未过期（已减去 5 分钟缓冲）
         if let (Some(token), Some(exp)) = (&self.app_access_token, self.token_expires_at) {
             if Utc::now() < exp {
@@ -154,10 +151,7 @@ impl FeishuClient {
             .send()
             .await
             .map_err(|e| {
-                log::error!(
-                    "[feishu] get_app_access_token request failed: error={}",
-                    e
-                );
+                log::error!("[feishu] get_app_access_token request failed: error={}", e);
                 format!("feishu token request failed: {}", e)
             })?;
 
@@ -170,10 +164,7 @@ impl FeishuClient {
         })?;
 
         // 3. 业务码检查：code != 0 视为错误
-        let code = resp_json
-            .get("code")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(-1);
+        let code = resp_json.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
         if code != 0 {
             let msg = resp_json
                 .get("msg")
@@ -248,9 +239,7 @@ impl FeishuClient {
             .get("data")
             .and_then(|d| d.get("message_id"))
             .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                "feishu send_message response missing message_id".to_string()
-            })?
+            .ok_or_else(|| "feishu send_message response missing message_id".to_string())?
             .to_string();
 
         log::info!(
@@ -385,11 +374,7 @@ impl FeishuClient {
     /// 执行 GET 请求，自动添加 Authorization Bearer 头，统一解析响应。
     ///
     /// 返回飞书 API JSON 响应（已通过业务码检查）。
-    async fn do_get(
-        &self,
-        url: &str,
-        token: &str,
-    ) -> Result<serde_json::Value, String> {
+    async fn do_get(&self, url: &str, token: &str) -> Result<serde_json::Value, String> {
         let resp = self
             .client
             .get(url)
@@ -432,10 +417,7 @@ impl FeishuClient {
     /// 解析响应：检查 HTTP 状态 + 解析 JSON + 提取业务码错误。
     ///
     /// 错误响应脱敏（Bearer token 不会出现在 body 中，但稳妥起见过滤一遍）。
-    async fn parse_response(
-        &self,
-        resp: reqwest::Response,
-    ) -> Result<serde_json::Value, String> {
+    async fn parse_response(&self, resp: reqwest::Response) -> Result<serde_json::Value, String> {
         let status = resp.status();
         if !status.is_success() {
             let code = status.as_u16();
@@ -454,10 +436,7 @@ impl FeishuClient {
                 code,
                 excerpt
             );
-            return Err(format!(
-                "feishu {}: {} (body: {})",
-                base_msg, code, excerpt
-            ));
+            return Err(format!("feishu {}: {} (body: {})", base_msg, code, excerpt));
         }
 
         let resp_json: serde_json::Value = resp.json().await.map_err(|e| {
@@ -466,21 +445,14 @@ impl FeishuClient {
         })?;
 
         // 业务码检查：code != 0 视为错误
-        let biz_code = resp_json
-            .get("code")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
+        let biz_code = resp_json.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
         if biz_code != 0 {
             let msg = resp_json
                 .get("msg")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown error")
                 .to_string();
-            log::error!(
-                "[feishu] api error: code={} msg={}",
-                biz_code,
-                msg
-            );
+            log::error!("[feishu] api error: code={} msg={}", biz_code, msg);
             return Err(format!("feishu api error: code={} msg={}", biz_code, msg));
         }
 
@@ -661,7 +633,8 @@ mod tests {
     /// 反序列化全 null 的默认 JSON（settings 表默认值）应得到全 None 配置。
     #[test]
     fn test_feishu_config_deserialize_null_fields() {
-        let json = r#"{"app_id":null,"app_secret":null,"encrypt_key":null,"verification_token":null}"#;
+        let json =
+            r#"{"app_id":null,"app_secret":null,"encrypt_key":null,"verification_token":null}"#;
         let cfg: FeishuConfig = serde_json::from_str(json).unwrap();
         assert!(cfg.app_id.is_none());
         assert!(cfg.app_secret.is_none());
@@ -916,7 +889,10 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].instance_id, "inst_001");
         assert_eq!(parsed[0].status, "PENDING");
-        assert_eq!(parsed[0].approver_ids, vec!["ou_a".to_string(), "ou_b".to_string()]);
+        assert_eq!(
+            parsed[0].approver_ids,
+            vec!["ou_a".to_string(), "ou_b".to_string()]
+        );
         assert_eq!(parsed[1].instance_id, "inst_002");
         assert!(parsed[1].approver_ids.is_empty());
     }
@@ -1002,10 +978,9 @@ mod tests {
             app_secret: std::env::var("FEISHU_APP_SECRET").ok(),
             ..Default::default()
         };
-        let receive_id = std::env::var("FEISHU_RECEIVE_ID")
-            .expect("FEISHU_RECEIVE_ID must be set");
-        let receive_id_type = std::env::var("FEISHU_RECEIVE_ID_TYPE")
-            .unwrap_or_else(|_| "open_id".to_string());
+        let receive_id = std::env::var("FEISHU_RECEIVE_ID").expect("FEISHU_RECEIVE_ID must be set");
+        let receive_id_type =
+            std::env::var("FEISHU_RECEIVE_ID_TYPE").unwrap_or_else(|_| "open_id".to_string());
 
         let mut client = FeishuClient::new().unwrap();
         // 飞书文本消息 content 格式：{"text":"消息内容"}
@@ -1029,8 +1004,7 @@ mod tests {
             app_secret: std::env::var("FEISHU_APP_SECRET").ok(),
             ..Default::default()
         };
-        let doc_token = std::env::var("FEISHU_DOC_TOKEN")
-            .expect("FEISHU_DOC_TOKEN must be set");
+        let doc_token = std::env::var("FEISHU_DOC_TOKEN").expect("FEISHU_DOC_TOKEN must be set");
 
         let mut client = FeishuClient::new().unwrap();
         let result = client.read_doc(&config, &doc_token).await;
@@ -1050,8 +1024,7 @@ mod tests {
             app_secret: std::env::var("FEISHU_APP_SECRET").ok(),
             ..Default::default()
         };
-        let user_id = std::env::var("FEISHU_USER_ID")
-            .expect("FEISHU_USER_ID must be set");
+        let user_id = std::env::var("FEISHU_USER_ID").expect("FEISHU_USER_ID must be set");
 
         let mut client = FeishuClient::new().unwrap();
         let result = client.list_approvals(&config, &user_id, Some(10)).await;

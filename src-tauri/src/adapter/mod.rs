@@ -17,7 +17,7 @@ pub mod rllm_provider;
 // `ApprovalInstance` 当前仅 feishu 模块内部使用，不外泄。
 #[allow(unused_imports)]
 pub use feishu::{FeishuClient, FeishuConfig};
-pub use rllm_provider::{RllmProvider, RllmProviderConfig, RllmProtocol};
+pub use rllm_provider::{RllmProtocol, RllmProvider, RllmProviderConfig};
 
 /// Unified trait for AI CLI providers.
 pub trait AiProvider: Send + Sync {

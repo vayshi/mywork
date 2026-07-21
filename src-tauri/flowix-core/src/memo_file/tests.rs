@@ -53,7 +53,7 @@ fn fresh_memo_file() -> (MemoFile, PathBuf) {
         icon: Some("📓".to_string()),
         path: format!("{}/", tmp.display()),
         is_default: true,
-            sort: 0,
+        sort: 0,
         created_at: 0,
         updated_at: 0,
     };
@@ -152,7 +152,7 @@ fn read_memos_for_notebook_id_does_not_switch_current_notebook() {
         icon: None,
         path: format!("{}/", other_dir.display()),
         is_default: false,
-            sort: 0,
+        sort: 0,
         created_at: 1,
         updated_at: 1,
     });
@@ -188,7 +188,7 @@ fn register_existing_file_for_other_notebook_does_not_switch_current_notebook() 
         icon: None,
         path: format!("{}/", other_dir.display()),
         is_default: false,
-            sort: 0,
+        sort: 0,
         created_at: 1,
         updated_at: 1,
     });
@@ -238,7 +238,7 @@ fn read_memo_by_id_resolves_global_notebook_location() {
         icon: None,
         path: format!("{}/", other_dir.display()),
         is_default: false,
-            sort: 0,
+        sort: 0,
         created_at: 1,
         updated_at: 1,
     });
@@ -287,7 +287,7 @@ fn write_memo_by_id_updates_global_notebook_without_switching_current() {
         icon: None,
         path: format!("{}/", other_dir.display()),
         is_default: false,
-            sort: 0,
+        sort: 0,
         created_at: 1,
         updated_at: 1,
     });
@@ -330,7 +330,7 @@ fn pasted_file_with_key_from_other_notebook_gets_new_id_in_current_notebook() {
         icon: None,
         path: format!("{}/", other_dir.display()),
         is_default: false,
-            sort: 0,
+        sort: 0,
         created_at: 1,
         updated_at: 1,
     });
@@ -2084,7 +2084,7 @@ fn notebook_configs_cache_updates_on_write() {
         icon: None,
         path: "/tmp/extra/".to_string(),
         is_default: false,
-            sort: 0,
+        sort: 0,
         created_at: 1,
         updated_at: 1,
     };
@@ -2358,7 +2358,7 @@ fn read_all_memos_filtered_tagged_with_path_prefix() {
     let m_thailand = mf.create_memo("TH", "x", None).unwrap();
     let m_unrelated = mf.create_memo("X", "x", None).unwrap();
 
-    let mut assign = |memo: super::types::Memo, tags: &[&str]| {
+    let assign = |memo: super::types::Memo, tags: &[&str]| {
         let mut memo = memo;
         memo.tags = tags.iter().map(|s| s.to_string()).collect();
         mf.sync_metadata_only(&memo).unwrap();
@@ -2429,7 +2429,7 @@ fn tag_prefix_counts_use_distinct_memos_not_tag_sum() {
     //   中国/湖南     = 3 (A, B, C)
     //   中国/广东     = 1 (A only)
     //   中国/湖南/长沙 = 1 (C only)
-    let mut assign = |memo: super::types::Memo, tags: &[&str]| {
+    let assign = |memo: super::types::Memo, tags: &[&str]| {
         let mut memo = memo;
         memo.tags = tags.iter().map(|s| s.to_string()).collect();
         mf.sync_metadata_only(&memo).unwrap();
@@ -2459,7 +2459,7 @@ fn tag_prefix_counts_use_distinct_memos_not_tag_sum() {
         "中国/湖南/长沙 应有 1 个 memo (C only)"
     );
     // 不在 schema 里的 prefix 不应出现
-    assert!(counts.get("泰国").is_none());
+    assert!(!counts.contains_key("泰国"));
 }
 
 #[test]
@@ -2605,13 +2605,29 @@ fn open_index_db_upgrades_legacy_schema_and_normalizes_sort() {
         conn.execute(
             "INSERT INTO notebooks (id, name, icon, path, is_default, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            rusqlite::params!["nb_alpha", "Alpha", Option::<String>::None, "/tmp/a/", 0i64, 100i64, 100i64],
+            rusqlite::params![
+                "nb_alpha",
+                "Alpha",
+                Option::<String>::None,
+                "/tmp/a/",
+                0i64,
+                100i64,
+                100i64
+            ],
         )
         .unwrap();
         conn.execute(
             "INSERT INTO notebooks (id, name, icon, path, is_default, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            rusqlite::params!["nb_beta", "Beta", Option::<String>::None, "/tmp/b/", 0i64, 50i64, 50i64],
+            rusqlite::params![
+                "nb_beta",
+                "Beta",
+                Option::<String>::None,
+                "/tmp/b/",
+                0i64,
+                50i64,
+                50i64
+            ],
         )
         .unwrap();
     }

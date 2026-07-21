@@ -261,7 +261,11 @@ impl MemoFile {
         tag: Option<&str>,
         mark_external_create: bool,
     ) -> std::io::Result<Memo> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         let (base, resolved_notebook_id) = if let Some(notebook_id) = notebook_id {
             let base = self
                 .memo_base_for_notebook_id_result(notebook_id)
@@ -367,7 +371,11 @@ impl MemoFile {
     /// `new_title` 为空字符串时**不**重命名, 仅刷新派生字段 (no-op)。
     /// 冲突自动追加 `-1` / `-2`。
     pub fn rename_memo(&self, id: &str, new_title: &str) -> std::io::Result<Memo> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         self.ensure_dirs()?;
 
         let mut memo = self.read_current_memo(id).ok_or_else(|| {
@@ -420,7 +428,10 @@ impl MemoFile {
 
     /// 写入 body (不改 title)。物理文件不 rename, 仅重写 .md + 同步 memo index 派生字段。
     pub fn write_memo(&self, id: &str, body: &str) -> std::io::Result<Memo> {
-        let _guard = self.current_index_io.lock().expect("index_io poisoned");
+        let _guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         self.ensure_dirs()?;
         self.write_memo_inner_locked(id, body)
     }
@@ -431,7 +442,10 @@ impl MemoFile {
         id: &str,
         body: &str,
     ) -> std::io::Result<Memo> {
-        let _guard = self.current_index_io.lock().expect("index_io poisoned");
+        let _guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         let location = self.resolve_memo_location(id)?.ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, format!("memo {id} not found"))
         })?;
@@ -483,7 +497,10 @@ impl MemoFile {
         id: &str,
         body: &str,
     ) -> std::io::Result<Memo> {
-        let _guard = self.current_index_io.lock().expect("index_io poisoned");
+        let _guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         self.ensure_dirs()?;
 
         // 先 write_memo (含 key 注入 + memo index 同步)
@@ -555,7 +572,10 @@ impl MemoFile {
         id: &str,
         body: &str,
     ) -> std::io::Result<Memo> {
-        let _guard = self.current_index_io.lock().expect("index_io poisoned");
+        let _guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         let location = self.resolve_memo_location(id)?.ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, format!("memo {id} not found"))
         })?;
@@ -640,7 +660,11 @@ impl MemoFile {
     /// 保留 [`Self::delete_memo`] 的布尔兼容 API，CLI/JSON-RPC 使用本方法避免
     /// 把 remove/index 写入失败伪装成成功。
     pub fn delete_memo_result(&self, id: &str) -> std::io::Result<bool> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
 
         let path = self
             .read_current_memo(id)
@@ -663,7 +687,11 @@ impl MemoFile {
     }
 
     pub fn delete_memo_result_global(&self, id: &str) -> std::io::Result<bool> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         let Some(location) = self.resolve_memo_location(id)? else {
             return Ok(false);
         };
@@ -694,7 +722,8 @@ impl MemoFile {
     /// 粘贴/复制导入不要走这个函数, 应走 `register_existing_file_as_new`, 以免沿用
     /// 被复制文件的 key。
     pub fn register_existing_file(&self, abs_path: &Path) -> Result<Memo, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
 
         if !abs_path.is_md() {
             return Err(format!("not a markdown file: {}", abs_path.display()));
@@ -806,7 +835,8 @@ impl MemoFile {
     /// 粘贴/复制导入的文件可能带着另一个 memo 的 key。此时不能按 rename 处理，
     /// 否则会把原 memo 的 index entry 移到新文件名上，而不是创建副本。
     pub fn register_existing_file_as_new(&self, abs_path: &Path) -> Result<Memo, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
         self.register_existing_file_as_new_locked(abs_path)
     }
 
@@ -860,7 +890,8 @@ impl MemoFile {
         notebook_id: &str,
         abs_path: &Path,
     ) -> Result<Memo, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
         self.register_existing_file_for_notebook_id_locked(notebook_id, abs_path)
     }
 
@@ -869,7 +900,8 @@ impl MemoFile {
         notebook_id: &str,
         abs_path: &Path,
     ) -> Result<Memo, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
         self.register_existing_file_as_new_for_notebook_id_locked(notebook_id, abs_path)
     }
 
@@ -1174,7 +1206,8 @@ impl MemoFile {
     /// **不**重命名磁盘文件, 保留外部工具的句柄。
     /// 跳过 `.metadata/` 目录; 已在 memo index 里的 .md 跳过 (按 filename 精确比对)。
     pub fn reconcile_with_disk(&self) -> Result<usize, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
 
         let base = self.get_memo_base();
         if !base.exists() {
@@ -1250,7 +1283,8 @@ impl MemoFile {
     /// 持有的 `list` 副本会过时。 因此**注册完后必须重新读 memo index**, 再
     /// 算 prune 的差集 — 否则会把注册阶段刚加的 entry 误当成幽灵条目删掉。
     pub fn reconcile_with_disk_bidirectional(&self) -> Result<ReconcileReport, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
 
         let base = self.get_memo_base();
         if !base.exists() {
@@ -1321,7 +1355,8 @@ impl MemoFile {
 
     /// 重新读 .md 派生 preview / tags / todos, 同步到 memo index。
     pub fn reconcile_with_disk_bidirectional_as_new(&self) -> Result<ReconcileReport, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
 
         let base = self.get_memo_base();
         if !base.exists() {
@@ -1383,7 +1418,8 @@ impl MemoFile {
     }
 
     pub fn reload_memo_from_disk(&self, id: &str) -> Result<Memo, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
         let memo = self
             .read_current_memo(id)
             .ok_or_else(|| format!("memo {id} not in memo index"))?;
@@ -1392,7 +1428,8 @@ impl MemoFile {
 
     /// 同 `reload_memo_from_disk`, 但定位用 `filename`。
     pub fn reload_memo_from_disk_by_filename(&self, filename: &str) -> Result<Memo, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
         let memo = self
             .find_memo_by_filename(filename)
             .ok_or_else(|| format!("memo with filename {filename} not in memo index"))?;
@@ -1404,7 +1441,8 @@ impl MemoFile {
         notebook_id: &str,
         filename: &str,
     ) -> Result<Memo, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
         let memo = self
             .find_memo_by_filename_for_notebook_id(notebook_id, filename)
             .ok_or_else(|| format!("memo with filename {filename} not in memo index"))?;
@@ -1460,12 +1498,20 @@ impl MemoFile {
     /// 同步 memo index 中某条 memo 的非文件字段 (favorited / colors / icon 等)。
     /// 不动磁盘文件, 不重写派生字段 (preview / tags / todos)。
     pub fn sync_metadata_only(&self, memo: &Memo) -> std::io::Result<()> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         MemoFile::sync_index_on_write_locked(self, memo)
     }
 
     pub fn sync_metadata_only_global(&self, memo: &Memo) -> std::io::Result<()> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         let notebook_id = self
             .resolve_memo_location(&memo.id)?
             .map(|location| location.notebook.id)
@@ -1477,7 +1523,11 @@ impl MemoFile {
     /// 防御性 invariant guard: entry.filename 拼出的绝对路径规范化后, 跟 `abs_path`
     /// 规范化相等才删 (避免 rename 旧文件 Remove 事件误删 entry)。
     pub fn unregister_memo_by_path(&self, abs_path: &Path) -> bool {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 false，避免 panic 影响调用方
+        let _index_io_guard = match self.current_index_io.lock() {
+            Ok(guard) => guard,
+            Err(_) => return false,
+        };
         let filename = abs_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1505,7 +1555,11 @@ impl MemoFile {
         notebook_id: &str,
         abs_path: &Path,
     ) -> bool {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 false，避免 panic 影响调用方
+        let _index_io_guard = match self.current_index_io.lock() {
+            Ok(guard) => guard,
+            Err(_) => return false,
+        };
         let filename = abs_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1542,7 +1596,8 @@ impl MemoFile {
         id: &str,
         new_path: &Path,
     ) -> Result<Memo, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
         let location = self
             .resolve_memo_location(id)
             .map_err(|e| format!("resolve memo location failed: {e}"))?
@@ -1610,7 +1665,8 @@ impl MemoFile {
         id: &str,
         new_path: &Path,
     ) -> Result<Memo, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
         let existing = self
             .read_memo_for_notebook_id(notebook_id, id)
             .ok_or_else(|| format!("memo id not in notebook {notebook_id}: {id}"))?;
@@ -1687,7 +1743,8 @@ impl MemoFile {
     /// 物理文件 invariant: 调用方负责保证 new_path 实际指向同 id 的内容
     /// (即 OS 层 mv 已经完成)。 我们只更新 memo index 索引。
     pub fn rename_memo_file(&self, old_path: &Path, new_path: &Path) -> Result<Memo, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
 
         let old_filename = old_path
             .file_name()
@@ -1754,7 +1811,8 @@ impl MemoFile {
         old_path: &Path,
         new_path: &Path,
     ) -> Result<Memo, String> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 Err，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self.current_index_io.lock().map_err(|e| e.to_string())?;
         self.rename_memo_file_for_notebook_id_locked(notebook_id, old_path, new_path)
     }
 
@@ -1844,7 +1902,11 @@ impl MemoFile {
         old_path: &str,
         new_path: &str,
     ) -> std::io::Result<MoveTagReport> {
-        let _index_io_guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+        let _index_io_guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
 
         // 1. 校验 + 规范化
         let old_path = match super::derivation::normalize_tag_path(old_path) {
@@ -1941,10 +2003,10 @@ impl MemoFile {
             for old_tag in &location.memo.tags {
                 let new_tag = if old_tag == &old_path {
                     Some(new_path.clone())
-                } else if let Some(suffix) = old_tag.strip_prefix(&prefix) {
-                    Some(format!("{new_path}/{suffix}"))
                 } else {
-                    None
+                    old_tag
+                        .strip_prefix(&prefix)
+                        .map(|suffix| format!("{new_path}/{suffix}"))
                 };
                 if let Some(new_tag) = new_tag {
                     if renamed_seen.insert((old_tag.clone(), new_tag.clone())) {

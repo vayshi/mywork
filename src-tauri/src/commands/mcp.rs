@@ -34,7 +34,10 @@ pub struct McpServerStatus {
 #[tauri::command]
 pub async fn mcp_list_servers(state: State<'_, AppState>) -> Result<Vec<McpServerStatus>, String> {
     // 同步阶段：取出所有 (name, Arc<McpServerConnection>) 句柄
-    let handles: Vec<(String, std::sync::Arc<crate::agent::mcp::McpServerConnection>)> = {
+    let handles: Vec<(
+        String,
+        std::sync::Arc<crate::agent::mcp::McpServerConnection>,
+    )> = {
         let mgr = state.mcp_manager.lock().map_err(|e| {
             log::error!("[mcp] mcp_list_servers lock failed: error={}", e);
             e.to_string()
@@ -273,10 +276,7 @@ pub async fn mcp_set_config(
 
 /// 从配置中移除指定 MCP Server（停止连接 + 从注册表移除 + 持久化）。
 #[tauri::command]
-pub async fn mcp_remove_server(
-    state: State<'_, AppState>,
-    name: String,
-) -> Result<(), String> {
+pub async fn mcp_remove_server(state: State<'_, AppState>, name: String) -> Result<(), String> {
     log::info!("[mcp] mcp_remove_server: name={}", name);
 
     // 1. 同步阶段：取出待移除 Server 的句柄并从注册表移除

@@ -347,18 +347,9 @@ mod tests {
             RllmProtocol::from_str("OpenAI"),
             Some(RllmProtocol::OpenAICompatible)
         );
-        assert_eq!(
-            RllmProtocol::from_str("GEMINI"),
-            Some(RllmProtocol::Google)
-        );
-        assert_eq!(
-            RllmProtocol::from_str("google"),
-            Some(RllmProtocol::Google)
-        );
-        assert_eq!(
-            RllmProtocol::from_str("ollama"),
-            Some(RllmProtocol::Ollama)
-        );
+        assert_eq!(RllmProtocol::from_str("GEMINI"), Some(RllmProtocol::Google));
+        assert_eq!(RllmProtocol::from_str("google"), Some(RllmProtocol::Google));
+        assert_eq!(RllmProtocol::from_str("ollama"), Some(RllmProtocol::Ollama));
         // 未知协议与空串必须回落到 None（调用点据此跳过该配置）。
         assert_eq!(RllmProtocol::from_str("unknown-x"), None);
         assert_eq!(RllmProtocol::from_str(""), None);
@@ -450,7 +441,7 @@ mod tests {
                 "ok", // 2 chars
                 vec![ToolCall {
                     id: "c1".into(),
-                    name: "search_kb".to_string(), // 9 chars
+                    name: "search_kb".to_string(),    // 9 chars
                     arguments: r#"{"q":"x"}"#.into(), // 11 chars
                 }],
             ),

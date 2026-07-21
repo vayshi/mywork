@@ -42,8 +42,12 @@ export function useConfirm() {
   }, []);
 
   const handleClose = useCallback((ok: boolean) => {
+    // 先在 updater 外提取 resolve，避免在 setState updater 内执行副作用（StrictMode 下 updater 会调用两次）
     setState((prev) => {
-      prev?.resolve(ok);
+      if (prev) {
+        // 用 microtask 将 resolve 推迟到 updater 之外，保持 updater 纯函数性
+        queueMicrotask(() => prev.resolve(ok));
+      }
       return null;
     });
   }, []);

@@ -20,7 +20,7 @@
 
 use crate::agent::types::ToolSpec;
 use rmcp::model::{CallToolRequestParams, Tool};
-use rmcp::service::{RunningService, RoleClient, ServiceExt};
+use rmcp::service::{RoleClient, RunningService, ServiceExt};
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -241,9 +241,9 @@ impl McpServerConnection {
         let real_tool_name = strip_tool_prefix(tool_name, &self.config.name);
 
         let guard = self.client.lock().await;
-        let service = guard.as_ref().ok_or_else(|| {
-            format!("MCP Server '{}' not running", self.config.name)
-        })?;
+        let service = guard
+            .as_ref()
+            .ok_or_else(|| format!("MCP Server '{}' not running", self.config.name))?;
 
         // CallToolRequestParams 是 #[non_exhaustive]，必须用 new() 构造器
         let mut params = CallToolRequestParams::new(real_tool_name.clone());
@@ -252,10 +252,7 @@ impl McpServerConnection {
         } else if args.is_null() {
             // null 视为无参数
         } else {
-            return Err(format!(
-                "工具参数必须是 JSON 对象或 null，收到: {}",
-                args
-            ));
+            return Err(format!("工具参数必须是 JSON 对象或 null，收到: {}", args));
         }
         let result = service.call_tool(params).await.map_err(|e| {
             log::error!(
@@ -311,10 +308,7 @@ impl McpServerManager {
 
     /// 列出所有已注册 Server 的配置（无论是否已连接）。
     pub fn list_configs(&self) -> Vec<McpServerConfig> {
-        self.servers
-            .values()
-            .map(|c| c.config().clone())
-            .collect()
+        self.servers.values().map(|c| c.config().clone()).collect()
     }
 
     /// 获取指定名称 Server 的配置。
@@ -337,8 +331,10 @@ impl McpServerManager {
         if self.servers.contains_key(&config.name) {
             return Err(format!("MCP Server '{}' already registered", config.name));
         }
-        self.servers
-            .insert(config.name.clone(), Arc::new(McpServerConnection::new(config)));
+        self.servers.insert(
+            config.name.clone(),
+            Arc::new(McpServerConnection::new(config)),
+        );
         Ok(())
     }
 
@@ -454,10 +450,7 @@ pub async fn auto_connect_from_config(state: &crate::db::AppState) {
             return;
         }
 
-        log::info!(
-            "[mcp] auto_connect: registering {} servers",
-            configs.len()
-        );
+        log::info!("[mcp] auto_connect: registering {} servers", configs.len());
 
         // 注册全部配置并取出句柄列表（同步操作，持锁期间不 await）
         let handles: Vec<Arc<McpServerConnection>> = {
@@ -488,11 +481,7 @@ pub async fn auto_connect_from_config(state: &crate::db::AppState) {
     for conn in handles {
         let name = conn.config().name.clone();
         if let Err(e) = conn.start().await {
-            log::warn!(
-                "[mcp] auto_connect start failed: name={} error={}",
-                name,
-                e
-            );
+            log::warn!("[mcp] auto_connect start failed: name={} error={}", name, e);
         }
     }
 
@@ -516,7 +505,10 @@ mod tests {
         let cfg = McpServerConfig {
             name: "filesystem".to_string(),
             command: "npx".to_string(),
-            args: vec!["-y".to_string(), "@modelcontextprotocol/server-filesystem".to_string()],
+            args: vec![
+                "-y".to_string(),
+                "@modelcontextprotocol/server-filesystem".to_string(),
+            ],
             env: HashMap::new(),
             transport_type: TRANSPORT_STDIO.to_string(),
             url: String::new(),
@@ -852,7 +844,9 @@ mod tests {
         assert!(!tools.is_empty(), "应发现至少一个工具");
         // 工具名应带 server 前缀
         assert!(
-            tools.iter().any(|t| t.name.starts_with("mcp__filesystem__")),
+            tools
+                .iter()
+                .any(|t| t.name.starts_with("mcp__filesystem__")),
             "工具名应带 mcp__filesystem__ 前缀: {:?}",
             tools.iter().map(|t| &t.name).collect::<Vec<_>>()
         );

@@ -503,7 +503,10 @@ pub async fn dispatch_with_timing(state: &AppState, call: &ToolCall) -> Dispatch
     let start = std::time::Instant::now();
     let result = dispatch(state, call).await;
     let duration_ms = start.elapsed().as_millis() as u64;
-    DispatchOutcome { result, duration_ms }
+    DispatchOutcome {
+        result,
+        duration_ms,
+    }
 }
 
 /// 解析 MCP 工具名 `mcp__{server}__{tool}`，返回 (server_name, tool_name)。
@@ -554,9 +557,7 @@ async fn dispatch_mcp(
         mgr.connection(server_name)
     }; // 锁在此释放
 
-    let conn = conn.ok_or_else(|| {
-        format!("MCP server '{}' not connected", server_name)
-    })?;
+    let conn = conn.ok_or_else(|| format!("MCP server '{}' not connected", server_name))?;
 
     // 异步调用 MCP 工具（不持任何锁）
     let result = conn.call_tool(tool_name, args).await?;
@@ -594,7 +595,10 @@ fn dispatch_search_kb_notes(state: &AppState, args: serde_json::Value) -> Result
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let limit = args.get("limit").and_then(|v| v.as_i64()).map(|n| n as usize);
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .map(|n| n as usize);
     let result = search_kb_notes_impl(state, &query, limit)?;
     serde_json::to_string(&ToolResult {
         success: true,
@@ -677,7 +681,10 @@ fn dispatch_edit_kb_note(state: &AppState, args: serde_json::Value) -> Result<St
         .get("new_text")
         .and_then(|v| v.as_str())
         .ok_or("edit_kb_note: new_text required")?;
-    let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+    let dry_run = args
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let result = edit_kb_impl(state, id, old_text, new_text, dry_run)?;
     serde_json::to_string(&ToolResult {
         success: true,
@@ -975,13 +982,7 @@ async fn dispatch_feishu_send_message(
     let config = require_feishu_config(state)?;
     let mut client = state.feishu_client.lock().await;
     let message_id = client
-        .send_message(
-            &config,
-            receive_id_type,
-            receive_id,
-            msg_type,
-            content,
-        )
+        .send_message(&config, receive_id_type, receive_id, msg_type, content)
         .await?;
     serde_json::to_string(&ToolResult {
         success: true,
@@ -1006,16 +1007,11 @@ async fn dispatch_feishu_list_approvals(
         .get("user_id")
         .and_then(|v| v.as_str())
         .ok_or("user_id required")?;
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_i64())
-        .map(|n| n as u32);
+    let limit = args.get("limit").and_then(|v| v.as_i64()).map(|n| n as u32);
 
     let config = require_feishu_config(state)?;
     let mut client = state.feishu_client.lock().await;
-    let instances = client
-        .list_approvals(&config, user_id, limit)
-        .await?;
+    let instances = client.list_approvals(&config, user_id, limit).await?;
     serde_json::to_string(&ToolResult {
         success: true,
         data: Some(instances),
@@ -1069,9 +1065,7 @@ mod tests {
             sentinel_dirty: Arc::new(AtomicBool::new(false)),
             sentinel_notify: Arc::new(Notify::new()),
             sentinel_enabled: Arc::new(AtomicBool::new(false)),
-            mcp_manager: Arc::new(Mutex::new(
-                crate::agent::mcp::McpServerManager::new(),
-            )),
+            mcp_manager: Arc::new(Mutex::new(crate::agent::mcp::McpServerManager::new())),
             feishu_client: Arc::new(tokio::sync::Mutex::new(
                 crate::adapter::feishu::FeishuClient::new().unwrap(),
             )),
@@ -1079,10 +1073,10 @@ mod tests {
         }
     }
 
-    use std::sync::atomic::AtomicBool;
-    use std::sync::{Arc, Mutex};
     use crate::agent::mcp::{McpServerConfig, McpServerManager, TRANSPORT_STDIO};
     use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn test_builtin_tools_count() {
@@ -1148,7 +1142,11 @@ mod tests {
         assert!(research_names.contains(&"search_kb_notes"));
         assert!(research_names.contains(&"read_kb_note"));
         assert!(research_names.contains(&"list_kb_notes"));
-        assert_eq!(research_names.len(), 3, "research capability 应恰为 3 个只读笔记工具");
+        assert_eq!(
+            research_names.len(),
+            3,
+            "research capability 应恰为 3 个只读笔记工具"
+        );
     }
 
     /// U1 Happy path：5 个破坏性工具归 destructive。
@@ -1179,7 +1177,8 @@ mod tests {
         assert_eq!(tools.len(), 3);
         for t in &tools {
             assert_eq!(
-                t.capability, capability::COMMUNICATION,
+                t.capability,
+                capability::COMMUNICATION,
                 "飞书工具 {} 应归 communication",
                 t.name
             );
@@ -1207,7 +1206,8 @@ mod tests {
         let spec: ToolSpec = serde_json::from_str(json).unwrap();
         assert_eq!(spec.name, "legacy_tool");
         assert_eq!(
-            spec.capability, capability::CHAT,
+            spec.capability,
+            capability::CHAT,
             "旧 JSON 缺省 capability 应反序列化为 chat（最保守降级）"
         );
     }
@@ -1365,7 +1365,11 @@ mod tests {
     async fn test_list_tools_empty_mcp_returns_only_builtin() {
         let mgr = McpServerManager::new();
         let tools = list_tools(&mgr, false).await;
-        assert_eq!(tools.len(), 13, "空 McpServerManager 应只返回 13 个内置工具（5 业务 + 5 KB + 3 C档）");
+        assert_eq!(
+            tools.len(),
+            13,
+            "空 McpServerManager 应只返回 13 个内置工具（5 业务 + 5 KB + 3 C档）"
+        );
         // 验证全部 5 个内置业务工具名
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"search_kb"));
@@ -1575,7 +1579,11 @@ mod tests {
     async fn test_list_tools_with_feishu_disabled() {
         let mgr = McpServerManager::new();
         let tools = list_tools(&mgr, false).await;
-        assert_eq!(tools.len(), 13, "feishu_enabled=false 应只返回 13 个内置工具（5 业务 + 5 KB + 3 C档）");
+        assert_eq!(
+            tools.len(),
+            13,
+            "feishu_enabled=false 应只返回 13 个内置工具（5 业务 + 5 KB + 3 C档）"
+        );
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert!(!names.contains(&"feishu_send_message"));
         assert!(!names.contains(&"feishu_list_approvals"));
@@ -1611,10 +1619,7 @@ mod tests {
         set_feishu_config(&state, &valid_feishu_config());
         let config = read_feishu_config(&state).unwrap();
         assert_eq!(config.app_id.as_deref(), Some("cli_test_app_id"));
-        assert_eq!(
-            config.app_secret.as_deref(),
-            Some("test_app_secret_value")
-        );
+        assert_eq!(config.app_secret.as_deref(), Some("test_app_secret_value"));
         assert!(config.is_valid());
     }
 
@@ -1791,10 +1796,9 @@ mod tests {
             ..Default::default()
         };
         set_feishu_config(&state, &config);
-        let receive_id = std::env::var("FEISHU_RECEIVE_ID")
-            .expect("FEISHU_RECEIVE_ID must be set");
-        let receive_id_type = std::env::var("FEISHU_RECEIVE_ID_TYPE")
-            .unwrap_or_else(|_| "open_id".to_string());
+        let receive_id = std::env::var("FEISHU_RECEIVE_ID").expect("FEISHU_RECEIVE_ID must be set");
+        let receive_id_type =
+            std::env::var("FEISHU_RECEIVE_ID_TYPE").unwrap_or_else(|_| "open_id".to_string());
         let content = r#"{"text":"hello from personal-os agent tool test"}"#;
 
         let call = ToolCall {
@@ -1902,7 +1906,10 @@ mod tests {
         let rv: serde_json::Value = serde_json::from_str(&read).unwrap();
         assert_eq!(rv["success"], true);
         assert!(
-            rv["data"]["body"].as_str().unwrap().contains("old text here"),
+            rv["data"]["body"]
+                .as_str()
+                .unwrap()
+                .contains("old text here"),
             "read 应返回当前正文"
         );
 
@@ -1926,7 +1933,10 @@ mod tests {
         let read2 = dispatch(&state, &read_call).await.unwrap();
         let rv2: serde_json::Value = serde_json::from_str(&read2).unwrap();
         assert!(
-            rv2["data"]["body"].as_str().unwrap().contains("new text here"),
+            rv2["data"]["body"]
+                .as_str()
+                .unwrap()
+                .contains("new text here"),
             "edit 后正文应被替换"
         );
     }
@@ -1935,14 +1945,10 @@ mod tests {
     async fn test_dispatch_edit_kb_note_dry_run_no_write() {
         let (temp, state) = kb_enabled_state();
         let _ = &temp;
-        let id = crate::knowledge_core::create_kb_impl(
-            &state,
-            "dry",
-            "# dry\n\nold text here",
-            &[],
-        )
-        .unwrap()
-        .id;
+        let id =
+            crate::knowledge_core::create_kb_impl(&state, "dry", "# dry\n\nold text here", &[])
+                .unwrap()
+                .id;
         let edit_call = ToolCall {
             id: "e1".into(),
             name: "edit_kb_note".into(),
@@ -1960,7 +1966,9 @@ mod tests {
         assert_eq!(ev["data"]["changed"], true);
         assert!(ev["data"]["note"].is_null(), "dry_run 不应回填 note");
 
-        let body = crate::knowledge_core::read_kb_impl(&state, &id).unwrap().body;
+        let body = crate::knowledge_core::read_kb_impl(&state, &id)
+            .unwrap()
+            .body;
         assert!(body.contains("old text here"), "dry_run 不应落盘");
     }
 
@@ -2040,10 +2048,7 @@ mod tests {
         };
         let r = dispatch(&state, &no_confirm).await;
         assert!(r.is_err(), "缺少 confirm 应被拦截");
-        assert!(
-            r.unwrap_err().contains("confirm"),
-            "错误应提示需要 confirm"
-        );
+        assert!(r.unwrap_err().contains("confirm"), "错误应提示需要 confirm");
         // 未删除：仍可 read
         assert!(crate::knowledge_core::read_kb_impl(&state, &id).is_ok());
 
@@ -2119,7 +2124,9 @@ mod tests {
         assert!(pv["data"]["affected_ids"].as_array().unwrap().len() == 2);
 
         // 预览不应落盘
-        let body = crate::knowledge_core::read_kb_impl(&state, &n1.id).unwrap().body;
+        let body = crate::knowledge_core::read_kb_impl(&state, &n1.id)
+            .unwrap()
+            .body;
         assert!(body.contains("#旅行/泰国"));
         assert!(!body.contains("#中国/泰国"));
 
@@ -2136,7 +2143,9 @@ mod tests {
         assert_eq!(cv["data"]["dry_run"], false);
 
         // 落盘后新 tag 生效
-        let body2 = crate::knowledge_core::read_kb_impl(&state, &n1.id).unwrap().body;
+        let body2 = crate::knowledge_core::read_kb_impl(&state, &n1.id)
+            .unwrap()
+            .body;
         assert!(body2.contains("#中国/泰国"));
         assert!(!body2.contains("#旅行/泰国"));
     }
@@ -2179,11 +2188,14 @@ mod tests {
         assert_eq!(v["success"], true);
         let hits = v["data"].as_array().unwrap();
         assert!(
-            hits.iter().any(|h| h["source_id"].as_str() == Some("p-reg")),
+            hits.iter()
+                .any(|h| h["source_id"].as_str() == Some("p-reg")),
             "legacy search_kb 应命中业务库条目"
         );
         assert!(
-            !hits.iter().any(|h| h["source_id"].as_str() == Some(md_id.as_str())),
+            !hits
+                .iter()
+                .any(|h| h["source_id"].as_str() == Some(md_id.as_str())),
             "legacy search_kb 不应返回 Markdown 笔记（两套系统独立）"
         );
 
@@ -2198,7 +2210,9 @@ mod tests {
         assert_eq!(v2["success"], true);
         let hits2 = v2["data"]["hits"].as_array().unwrap();
         assert!(
-            hits2.iter().any(|h| h["id"].as_str() == Some(md_id.as_str())),
+            hits2
+                .iter()
+                .any(|h| h["id"].as_str() == Some(md_id.as_str())),
             "search_kb_notes 应命中 Markdown 笔记"
         );
     }

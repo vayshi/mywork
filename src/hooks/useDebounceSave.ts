@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { useNotify } from './useNotify';
 import { logger } from '../utils/logger';
 
@@ -35,12 +35,21 @@ export function useDebounceSave<T>(
   const savedClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDraftRef = useRef<T | null>(null);
   const saveFnRef = useRef(saveFn);
+  const mountedRef = useRef(true);
+  // 同步镜像 saveState, 供 schedule/flush 内 no-op guard 读取最新值,
+  // 避免连续键入时 setState('saving') 重复触发不必要重渲染。
+  const saveStateRef = useRef<SaveState>('idle');
   const { notify } = useNotify();
 
   // 保持 saveFn 引用最新，避免 useCallback 依赖重建
   useEffect(() => {
     saveFnRef.current = saveFn;
   }, [saveFn]);
+
+  // 同步 saveState 到 ref, 供 setState 前的 no-op guard 读取
+  useEffect(() => {
+    saveStateRef.current = saveState;
+  }, [saveState]);
 
   /** 清理「已保存」状态回退定时器。 */
   const clearSavedTimer = useCallback(() => {
@@ -49,6 +58,41 @@ export function useDebounceSave<T>(
       savedClearRef.current = null;
     }
   }, []);
+
+  /** 若当前非 saving 态则切换到 saving, 同时更新 ref 避免重复 setState。 */
+  const markSaving = useCallback(() => {
+    if (saveStateRef.current !== 'saving') {
+      setSaveState('saving');
+      saveStateRef.current = 'saving';
+    }
+  }, []);
+
+  /** 统一处理 saveFn 的 then/catch: 状态机 saving -> saved/idle + 失败提示。 */
+  const handleSaveResult = useCallback(
+    (promise: Promise<void>) => {
+      promise
+        .then(() => {
+          if (!mountedRef.current) return;
+          setSaveState('saved');
+          saveStateRef.current = 'saved';
+          clearSavedTimer();
+          savedClearRef.current = setTimeout(() => {
+            if (mountedRef.current) {
+              setSaveState('idle');
+              saveStateRef.current = 'idle';
+            }
+          }, SAVED_DISPLAY_MS);
+        })
+        .catch((e) => {
+          if (!mountedRef.current) return;
+          logger.error('[useDebounceSave] save failed:', e);
+          notify(`保存失败: ${e}`);
+          setSaveState('idle');
+          saveStateRef.current = 'idle';
+        });
+    },
+    [clearSavedTimer, notify],
+  );
 
   /** 取消待保存的 debounce 定时器。 */
   const cancel = useCallback(() => {
@@ -66,56 +110,36 @@ export function useDebounceSave<T>(
     timerRef.current = null;
     const draft = pendingDraftRef.current;
     pendingDraftRef.current = null;
-    setSaveState('saving');
-    saveFnRef
-      .current(draft)
-      .then(() => {
-        setSaveState('saved');
-        clearSavedTimer();
-        savedClearRef.current = setTimeout(() => setSaveState('idle'), SAVED_DISPLAY_MS);
-      })
-      .catch((e) => {
-        logger.error('[useDebounceSave] flush failed:', e);
-        notify(`保存失败: ${e}`);
-        setSaveState('idle');
-      });
-  }, [clearSavedTimer, notify]);
+    markSaving();
+    handleSaveResult(saveFnRef.current(draft));
+  }, [handleSaveResult, markSaving]);
 
   /** 调度一次延迟保存（草稿变更时调用）。 */
   const schedule = useCallback(
     (draft: T) => {
       pendingDraftRef.current = draft;
-      setSaveState('saving');
+      markSaving();
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
         const d = pendingDraftRef.current;
         pendingDraftRef.current = null;
         if (d === null) return;
-        saveFnRef
-          .current(d)
-          .then(() => {
-            setSaveState('saved');
-            clearSavedTimer();
-            savedClearRef.current = setTimeout(() => setSaveState('idle'), SAVED_DISPLAY_MS);
-          })
-          .catch((e) => {
-            logger.error('[useDebounceSave] save failed:', e);
-            notify(`保存失败: ${e}`);
-            setSaveState('idle');
-          });
+        handleSaveResult(saveFnRef.current(d));
       }, DEBOUNCE_MS);
     },
-    [clearSavedTimer, notify],
+    [handleSaveResult, markSaving],
   );
 
-  // 卸载时清理所有定时器
+  // 卸载时清理所有定时器并标记已卸载，防止异步回调 setState
   useEffect(() => {
     return () => {
+      mountedRef.current = false;
       if (timerRef.current) clearTimeout(timerRef.current);
       if (savedClearRef.current) clearTimeout(savedClearRef.current);
     };
   }, []);
 
-  return { saveState, schedule, flush, cancel };
+  // 使用 useMemo 稳定返回引用，避免消费方 useEffect 因对象引用变化导致死循环
+  return useMemo(() => ({ saveState, schedule, flush, cancel }), [saveState, schedule, flush, cancel]);
 }

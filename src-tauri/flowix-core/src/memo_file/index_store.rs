@@ -523,10 +523,11 @@ impl MemoFile {
     }
 
     fn current_cached_index(&self, notebook_id: &str) -> std::io::Result<Option<MemoIndexFile>> {
+        // 锁中毒时返回 io::Error 而非 panic，避免在 Tauri command 调用链中传播 panic 到前端
         let cached = self
             .index_cache
             .read()
-            .expect("index_cache poisoned")
+            .map_err(|e| std::io::Error::other(e.to_string()))?
             .clone();
         let Some(cached) = cached else {
             return Ok(None);
@@ -780,7 +781,10 @@ impl MemoFile {
                 return None;
             }
         }?;
-        *self.index_cache.write().expect("index_cache poisoned") = Some(list.clone());
+        // 锁中毒时跳过缓存写入，仍然返回 list，避免 panic 影响读路径
+        if let Ok(mut cache) = self.index_cache.write() {
+            *cache = Some(list.clone());
+        }
         Some(list)
     }
 
@@ -817,6 +821,7 @@ impl MemoFile {
                     n.icon,
                     n.path,
                     n.is_default,
+                    n.sort,
                     n.created_at,
                     n.updated_at
                 FROM memos m
@@ -828,6 +833,8 @@ impl MemoFile {
                 |row| {
                     let memo_id: String = row.get(0)?;
                     let is_default: i64 = row.get(13)?;
+                    // sort 列 NOT NULL DEFAULT 0; COALESCE 兜底老库极端缺失情形。
+                    let sort: i64 = row.get::<_, Option<i64>>(14)?.unwrap_or(0);
                     Ok((
                         MemoIndexEntry {
                             id: memo_id,
@@ -853,9 +860,9 @@ impl MemoFile {
                             icon: row.get(11)?,
                             path: row.get(12)?,
                             is_default: is_default != 0,
-            sort: 0,
-                            created_at: row.get(14)?,
-                            updated_at: row.get(15)?,
+                            sort,
+                            created_at: row.get(15)?,
+                            updated_at: row.get(16)?,
                         },
                     ))
                 },
@@ -900,7 +907,12 @@ impl MemoFile {
         let conn = self.open_memo_index_db()?;
         let list = self.read_index_from_db(&conn, &notebook_id)?;
         if let Some(list) = &list {
-            *self.index_cache.write().expect("index_cache poisoned") = Some(list.clone());
+            // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+            let mut cache = self
+                .index_cache
+                .write()
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            *cache = Some(list.clone());
         }
         Ok(list)
     }
@@ -918,7 +930,12 @@ impl MemoFile {
         let conn = self.open_memo_index_db()?;
         self.replace_notebook_index_in_db(&conn, notebook_id, list)?;
         if self.current_notebook_id_for_index() == notebook_id {
-            *self.index_cache.write().expect("index_cache poisoned") = Some(list.clone());
+            // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+            let mut cache = self
+                .index_cache
+                .write()
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            *cache = Some(list.clone());
         }
         Ok(())
     }
@@ -960,7 +977,11 @@ impl MemoFile {
     }
 
     pub fn sync_index_on_write(&self, memo: &Memo) -> std::io::Result<()> {
-        let _guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+        let _guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         self.sync_index_on_write_locked(memo)
     }
 
@@ -988,7 +1009,12 @@ impl MemoFile {
         tx.commit().map_err(sqlite_to_io)?;
         if self.current_notebook_id_for_index() == notebook_id {
             let refreshed = self.read_index_from_db(&conn, notebook_id)?;
-            *self.index_cache.write().expect("index_cache poisoned") = refreshed;
+            // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+            let mut cache = self
+                .index_cache
+                .write()
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            *cache = refreshed;
         }
         Ok(())
     }
@@ -998,7 +1024,11 @@ impl MemoFile {
     }
 
     pub fn sync_index_on_delete(&self, memo_id: &str) -> std::io::Result<()> {
-        let _guard = self.current_index_io.lock().expect("index_io poisoned");
+        // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+        let _guard = self
+            .current_index_io
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         self.sync_index_on_delete_locked(memo_id)
     }
 
@@ -1030,7 +1060,12 @@ impl MemoFile {
         tx.commit().map_err(sqlite_to_io)?;
         if self.current_notebook_id_for_index() == notebook_id {
             let refreshed = self.read_index_from_db(&conn, notebook_id)?;
-            *self.index_cache.write().expect("index_cache poisoned") = refreshed;
+            // 锁中毒时返回 io::Error，由上层 Tauri command 转为 Result<T, String>
+            let mut cache = self
+                .index_cache
+                .write()
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            *cache = refreshed;
         }
         Ok(())
     }
@@ -1050,6 +1085,7 @@ impl MemoFile {
         Self::used_tag_ids_from_index(list)
     }
 
+    #[allow(clippy::type_complexity)]
     pub fn read_tag_usage_summary_for_notebook_id(
         &self,
         notebook_id: Option<&str>,

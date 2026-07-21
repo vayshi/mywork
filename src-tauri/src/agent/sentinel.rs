@@ -831,7 +831,11 @@ fn build_sentinel_note_body(findings: &[RiskFinding], report: &SentinelReport) -
     out.push_str("---\n\n");
 
     out.push_str("# 哨兵风险研判（实时）\n\n");
-    out.push_str(&format!("> 生成时间：{} ｜ 风险项：{} 条\n\n", date, findings.len()));
+    out.push_str(&format!(
+        "> 生成时间：{} ｜ 风险项：{} 条\n\n",
+        date,
+        findings.len()
+    ));
 
     // 整体研判摘要
     out.push_str("## 整体研判\n\n");
@@ -1656,7 +1660,10 @@ mod tests {
             body.contains("| high | overdue |"),
             "风险明细表应包含 high/overdue 行"
         );
-        assert!(body.contains("任务A已逾期"), "风险明细表应包含 finding 标题");
+        assert!(
+            body.contains("任务A已逾期"),
+            "风险明细表应包含 finding 标题"
+        );
         assert!(body.contains("排期失误"), "应包含根因");
         assert!(body.contains("P0"), "应包含处理优先级");
         assert!(body.contains("改期"), "应包含中文改期动作");
@@ -1723,8 +1730,8 @@ mod tests {
 
     /// 回归测试：表格「项目」列（project_title）含 `|` 时也必须被转义，
     /// 否则会向 Markdown 表格多注入一列、破坏渲染。
-    /// ⚠️ 当前 `build_sentinel_note_body` 未转义 project_title，本测试预期失败；
-    /// 待工程师修复（对 project_title 做同 title/detail 的 replace）后应通过。
+    /// 已修复：`build_sentinel_note_body` 现对 project_title 做同 title/detail 的
+    /// `replace('\n', " ").replace('|', "/")` 转义。
     #[test]
     fn test_build_sentinel_note_body_escapes_project_title() {
         let findings = vec![RiskFinding {
