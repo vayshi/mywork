@@ -1,0 +1,43 @@
+classDiagram
+    class AppState {
+        +db: Mutex~Connection~
+        +knowledge: Arc~RwLock~MemoFile~~
+        +mcp_manager: Arc~Mutex~McpServerManager~~
+    }
+    class ToolCall {
+        +id: String
+        +name: String
+        +arguments: String
+    }
+    class ToolSpec {
+        +name: String
+        +description: String
+        +parameters: Value
+    }
+    class AgentToolRegistry {
+        +builtin_tools() Vec~ToolSpec~
+        +dispatch(state, call) Result~String,String~
+    }
+    class KnowledgeCoreImpl {
+        +search_kb_notes_impl(state, q, lim)
+        +read_kb_note_impl(state, id)
+        +list_kb_notes_impl(state, nb, f, t)
+        +create_kb_note_impl(state, body, nb)
+        +edit_kb_note_impl(state, id, old, new, dry)
+    }
+    class MemoService {
+        +get_memo(id)
+        +create_memo_named(nb, title, body)
+        +edit_memo_exact(id, old, new, dry)
+        +delete_memo(id)
+        +list_memos_filtered(...)
+        +search_memos(q, nb, lim)
+    }
+    class MemoFile {
+        +index + .md files
+    }
+    AppState --> MemoFile : knowledge
+    AgentToolRegistry ..> ToolCall : dispatch(call)
+    AgentToolRegistry ..> KnowledgeCoreImpl : calls impl
+    KnowledgeCoreImpl ..> MemoService : with_service(&mut)
+    MemoService --> MemoFile : read/write .md

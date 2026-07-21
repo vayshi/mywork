@@ -10,8 +10,12 @@
 use crate::adapter::feishu::FeishuConfig;
 use crate::agent::mcp::{McpServerConnection, McpServerManager};
 use crate::agent::types::{ToolCall, ToolSpec};
-use crate::commands::knowledge::search_kb_impl;
+use crate::commands::knowledge::search_kb_impl as search_business_kb_impl;
 use crate::db::AppState;
+use crate::knowledge_core::{
+    create_kb_impl, edit_kb_impl, list_kb_impl, read_kb_impl,
+    search_kb_impl as search_kb_notes_impl,
+};
 use rusqlite::params;
 use serde::Serialize;
 use std::sync::Arc;
@@ -107,6 +111,110 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                         "default": 10
                     }
                 }
+            }),
+        },
+        // ── T4 (A/B 档)：本地 Markdown 知识库笔记工具（与 legacy search_kb 业务库并列）──
+        ToolSpec {
+            name: "search_kb_notes".into(),
+            description: "搜索本地 Markdown 知识库笔记（flowix CJK bigram 倒排索引，中文效果好）。\
+                          与 search_kb（业务表 FTS5）是两套独立系统，本工具只搜 Markdown 笔记真源。"
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "搜索关键词（中文 3+ 字效果最佳）"
+                    },
+                    "limit": {
+                        "type": "number",
+                        "description": "返回条数上限，默认 20",
+                        "default": 20
+                    }
+                },
+                "required": ["query"]
+            }),
+        },
+        ToolSpec {
+            name: "read_kb_note".into(),
+            description: "读取一篇知识库笔记的完整 Markdown（含 frontmatter `key` 主键）。参数为笔记 id。"
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "笔记 id（6 位 key，先用 search_kb_notes / list_kb_notes 获取）"
+                    }
+                },
+                "required": ["id"]
+            }),
+        },
+        ToolSpec {
+            name: "list_kb_notes".into(),
+            description: "列出本地知识库笔记（默认笔记本）。可按关键字过滤标题/摘要/标签。".into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "filter": {
+                        "type": "string",
+                        "description": "可选模糊关键字，匹配标题（去 .md）、摘要或任一标签"
+                    }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "create_kb_note".into(),
+            description: "新建一篇知识库笔记（append-only，最低风险）。body 可含 Markdown，可选 title/tags。"
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "body": {
+                        "type": "string",
+                        "description": "笔记正文（Markdown，可含 YAML frontmatter）"
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "可选标题，缺省时由正文首行推导"
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "可选标签数组，非空时注入 frontmatter"
+                    }
+                },
+                "required": ["body"]
+            }),
+        },
+        ToolSpec {
+            name: "edit_kb_note".into(),
+            description: "精确串替换修改笔记（类 Claude Code Edit），基于 edit_memo_exact。\
+                          修改前务必先 read_kb_note 拿到真实 id 与最新正文。old_text 0 次/>1 次匹配会报错。\
+                          dry_run=true 仅预检不落盘。"
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "笔记 id（6 位 key）"
+                    },
+                    "old_text": {
+                        "type": "string",
+                        "description": "要被替换的精确原文片段（缩进/换行须完全匹配）"
+                    },
+                    "new_text": {
+                        "type": "string",
+                        "description": "替换后的新片段"
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "true 仅预检（返回 changed 与冲突信息，不写盘），默认 false",
+                        "default": false
+                    }
+                },
+                "required": ["id", "old_text", "new_text"]
             }),
         },
     ]
@@ -269,6 +377,12 @@ pub async fn dispatch(state: &AppState, call: &ToolCall) -> Result<String, Strin
         "list_skills" => dispatch_list_skills(state, args),
         "list_tasks" => dispatch_list_tasks(state, args),
         "list_recent_decisions" => dispatch_list_decisions(state, args),
+        // ── T4 (A/B 档)：本地 Markdown 知识库笔记工具 ──
+        "search_kb_notes" => dispatch_search_kb_notes(state, args),
+        "read_kb_note" => dispatch_read_kb_note(state, args),
+        "list_kb_notes" => dispatch_list_kb_notes(state, args),
+        "create_kb_note" => dispatch_create_kb_note(state, args),
+        "edit_kb_note" => dispatch_edit_kb_note(state, args),
         "feishu_send_message" => dispatch_feishu_send_message(state, args).await,
         "feishu_list_approvals" => dispatch_feishu_list_approvals(state, args).await,
         "feishu_read_doc" => dispatch_feishu_read_doc(state, args).await,
@@ -340,7 +454,7 @@ async fn dispatch_mcp(
     .map_err(|e| format!("serialize failed: {}", e))
 }
 
-/// 执行 search_kb 工具调用。
+/// 执行 search_kb 工具调用（legacy 业务表 FTS5 检索）。
 fn dispatch_search_kb(state: &AppState, args: serde_json::Value) -> Result<String, String> {
     let query = args
         .get("query")
@@ -348,10 +462,110 @@ fn dispatch_search_kb(state: &AppState, args: serde_json::Value) -> Result<Strin
         .unwrap_or("")
         .to_string();
     let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(5);
-    let hits = search_kb_impl(state, query, Some(limit))?;
+    let hits = search_business_kb_impl(state, query, Some(limit))?;
     serde_json::to_string(&ToolResult {
         success: true,
         data: Some(hits),
+        error: None,
+    })
+    .map_err(|e| format!("serialize failed: {}", e))
+}
+
+/// 执行 search_kb_notes 工具调用（Markdown 笔记搜索，区别于 legacy search_kb 业务库）。
+fn dispatch_search_kb_notes(state: &AppState, args: serde_json::Value) -> Result<String, String> {
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let limit = args.get("limit").and_then(|v| v.as_i64()).map(|n| n as usize);
+    let result = search_kb_notes_impl(state, &query, limit)?;
+    serde_json::to_string(&ToolResult {
+        success: true,
+        data: Some(result),
+        error: None,
+    })
+    .map_err(|e| format!("serialize failed: {}", e))
+}
+
+/// 执行 read_kb_note 工具调用。
+fn dispatch_read_kb_note(state: &AppState, args: serde_json::Value) -> Result<String, String> {
+    let id = args
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or("read_kb_note: id required")?;
+    let result = read_kb_impl(state, id)?;
+    serde_json::to_string(&ToolResult {
+        success: true,
+        data: Some(result),
+        error: None,
+    })
+    .map_err(|e| format!("serialize failed: {}", e))
+}
+
+/// 执行 list_kb_notes 工具调用。
+fn dispatch_list_kb_notes(state: &AppState, args: serde_json::Value) -> Result<String, String> {
+    let filter = args
+        .get("filter")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let result = list_kb_impl(state, filter.as_deref())?;
+    serde_json::to_string(&ToolResult {
+        success: true,
+        data: Some(result),
+        error: None,
+    })
+    .map_err(|e| format!("serialize failed: {}", e))
+}
+
+/// 执行 create_kb_note 工具调用（append-only 新建笔记）。
+fn dispatch_create_kb_note(state: &AppState, args: serde_json::Value) -> Result<String, String> {
+    let body = args
+        .get("body")
+        .and_then(|v| v.as_str())
+        .ok_or("create_kb_note: body required")?;
+    let title = args
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let tags: Vec<String> = args
+        .get("tags")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let note = create_kb_impl(state, &title, body, &tags)?;
+    serde_json::to_string(&ToolResult {
+        success: true,
+        data: Some(note),
+        error: None,
+    })
+    .map_err(|e| format!("serialize failed: {}", e))
+}
+
+/// 执行 edit_kb_note 工具调用（精确串替换，带 dry_run 预检）。
+fn dispatch_edit_kb_note(state: &AppState, args: serde_json::Value) -> Result<String, String> {
+    let id = args
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or("edit_kb_note: id required")?;
+    let old_text = args
+        .get("old_text")
+        .and_then(|v| v.as_str())
+        .ok_or("edit_kb_note: old_text required")?;
+    let new_text = args
+        .get("new_text")
+        .and_then(|v| v.as_str())
+        .ok_or("edit_kb_note: new_text required")?;
+    let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+    let result = edit_kb_impl(state, id, old_text, new_text, dry_run)?;
+    serde_json::to_string(&ToolResult {
+        success: true,
+        data: Some(result),
         error: None,
     })
     .map_err(|e| format!("serialize failed: {}", e))
@@ -690,7 +904,8 @@ mod tests {
     #[test]
     fn test_builtin_tools_count() {
         let tools = builtin_tools();
-        assert_eq!(tools.len(), 5);
+        // 现有 5 个业务库工具 + T4 新增 5 个 Markdown 知识库工具
+        assert_eq!(tools.len(), 10);
         for t in &tools {
             assert!(!t.name.is_empty());
             assert!(!t.description.is_empty());
@@ -701,11 +916,18 @@ mod tests {
     #[test]
     fn test_builtin_tools_contains_search_kb() {
         let tools = builtin_tools();
+        // 既有业务库工具
         assert!(tools.iter().any(|t| t.name == "search_kb"));
         assert!(tools.iter().any(|t| t.name == "list_projects"));
         assert!(tools.iter().any(|t| t.name == "list_skills"));
         assert!(tools.iter().any(|t| t.name == "list_tasks"));
         assert!(tools.iter().any(|t| t.name == "list_recent_decisions"));
+        // T4 新增 Markdown 知识库工具（kb_ 前缀，区别于 legacy search_kb）
+        assert!(tools.iter().any(|t| t.name == "search_kb_notes"));
+        assert!(tools.iter().any(|t| t.name == "read_kb_note"));
+        assert!(tools.iter().any(|t| t.name == "list_kb_notes"));
+        assert!(tools.iter().any(|t| t.name == "create_kb_note"));
+        assert!(tools.iter().any(|t| t.name == "edit_kb_note"));
     }
 
     #[tokio::test]
@@ -840,14 +1062,20 @@ mod tests {
     async fn test_list_tools_empty_mcp_returns_only_builtin() {
         let mgr = McpServerManager::new();
         let tools = list_tools(&mgr, false).await;
-        assert_eq!(tools.len(), 5, "空 McpServerManager 应只返回 5 个内置工具");
-        // 验证全部 5 个内置工具名
+        assert_eq!(tools.len(), 10, "空 McpServerManager 应只返回 10 个内置工具（5 业务 + 5 KB）");
+        // 验证全部 5 个内置业务工具名
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"search_kb"));
         assert!(names.contains(&"list_projects"));
         assert!(names.contains(&"list_skills"));
         assert!(names.contains(&"list_tasks"));
         assert!(names.contains(&"list_recent_decisions"));
+        // T4 新增 KB 工具名
+        assert!(names.contains(&"search_kb_notes"));
+        assert!(names.contains(&"read_kb_note"));
+        assert!(names.contains(&"list_kb_notes"));
+        assert!(names.contains(&"create_kb_note"));
+        assert!(names.contains(&"edit_kb_note"));
         // 不应包含任何 mcp__ 前缀工具
         assert!(
             !tools.iter().any(|t| t.name.starts_with("mcp__")),
@@ -856,7 +1084,7 @@ mod tests {
         );
     }
 
-    /// Edge case: 注册了 server 但未 start（未连接），list_tools 仍只返回 5 个内置工具。
+    /// Edge case: 注册了 server 但未 start（未连接），list_tools 仍只返回 10 个内置工具。
     /// 验证未运行的 server 不贡献工具（U1 list_tools 返回空）。
     #[tokio::test]
     async fn test_list_tools_with_registered_but_not_started_server() {
@@ -865,8 +1093,8 @@ mod tests {
         let tools = list_tools(&mgr, false).await;
         assert_eq!(
             tools.len(),
-            5,
-            "未 start 的 server 不应贡献工具，应仍为 5 个内置工具"
+            10,
+            "未 start 的 server 不应贡献工具，应仍为 10 个内置工具（5 业务 + 5 KB）"
         );
         assert!(!tools.iter().any(|t| t.name.starts_with("mcp__")));
     }
@@ -1026,8 +1254,8 @@ mod tests {
         let tools = list_tools(&mgr, true).await;
         assert_eq!(
             tools.len(),
-            8,
-            "feishu_enabled=true 应返回 5 内置 + 3 飞书 = 8 个工具"
+            13,
+            "feishu_enabled=true 应返回 10 内置（5 业务 + 5 KB）+ 3 飞书 = 13 个工具"
         );
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"feishu_send_message"));
@@ -1035,12 +1263,12 @@ mod tests {
         assert!(names.contains(&"feishu_read_doc"));
     }
 
-    /// Edge case: feishu_enabled=false 时，list_tools 不包含飞书工具（仅 5 个内置工具）。
+    /// Edge case: feishu_enabled=false 时，list_tools 不包含飞书工具（仅 10 个内置工具）。
     #[tokio::test]
     async fn test_list_tools_with_feishu_disabled() {
         let mgr = McpServerManager::new();
         let tools = list_tools(&mgr, false).await;
-        assert_eq!(tools.len(), 5, "feishu_enabled=false 应只返回 5 个内置工具");
+        assert_eq!(tools.len(), 10, "feishu_enabled=false 应只返回 10 个内置工具（5 业务 + 5 KB）");
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert!(!names.contains(&"feishu_send_message"));
         assert!(!names.contains(&"feishu_list_approvals"));
@@ -1052,9 +1280,9 @@ mod tests {
     async fn test_list_tools_from_connections_feishu_toggle() {
         let connections: Vec<(String, Arc<McpServerConnection>)> = Vec::new();
         let enabled = list_tools_from_connections(&connections, true).await;
-        assert_eq!(enabled.len(), 8);
+        assert_eq!(enabled.len(), 13);
         let disabled = list_tools_from_connections(&connections, false).await;
-        assert_eq!(disabled.len(), 5);
+        assert_eq!(disabled.len(), 10);
     }
 
     // ── U4: read_feishu_config / require_feishu_config 测试 ──
@@ -1278,5 +1506,273 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
         assert_eq!(v["success"], true);
         assert!(v["data"]["message_id"].is_string());
+    }
+
+    // ── T4: Markdown KB 工具分发（A/B 档）────────────────────
+
+    /// 构造知识库已注册默认笔记本的 AppState（用于 KB 工具测试）。
+    /// 注意：必须持有 `TempDir`，否则临时目录在返回后被删除会导致 .md 读写失败。
+    fn kb_enabled_state() -> (tempfile::TempDir, AppState) {
+        let temp = tempfile::tempdir().unwrap();
+        let config_dir = temp.path().join("knowledge");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let mut mf = flowix_core::memo_file::MemoFile::new(config_dir.clone());
+        crate::knowledge_core::ensure_default_notebook(&config_dir, &mf).unwrap();
+        mf.set_current_notebook(Some(crate::knowledge_core::DEFAULT_NOTEBOOK_ID.to_string()));
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_database(&conn).unwrap();
+        let state = AppState {
+            db: std::sync::Mutex::new(conn),
+            sentinel_dirty: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            sentinel_notify: std::sync::Arc::new(Notify::new()),
+            sentinel_enabled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            mcp_manager: std::sync::Arc::new(std::sync::Mutex::new(McpServerManager::new())),
+            feishu_client: std::sync::Arc::new(tokio::sync::Mutex::new(
+                crate::adapter::feishu::FeishuClient::new().unwrap(),
+            )),
+            knowledge: std::sync::Arc::new(std::sync::RwLock::new(mf)),
+        };
+        (temp, state)
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_create_then_search_kb_notes() {
+        let (temp, state) = kb_enabled_state();
+        let _ = &temp;
+        let create_call = ToolCall {
+            id: "c1".into(),
+            name: "create_kb_note".into(),
+            arguments: serde_json::json!({
+                "title": "KB 集成测试",
+                "body": "# KB 集成测试\n\n这是一段用于检索的中文内容。",
+                "tags": ["测试"]
+            })
+            .to_string(),
+        };
+        let created = dispatch(&state, &create_call).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&created).unwrap();
+        assert_eq!(v["success"], true);
+        let id = v["data"]["id"].as_str().unwrap().to_string();
+        assert!(!id.is_empty());
+
+        let search_call = ToolCall {
+            id: "c2".into(),
+            name: "search_kb_notes".into(),
+            arguments: r#"{"query": "检索"}"#.into(),
+        };
+        let search = dispatch(&state, &search_call).await.unwrap();
+        let sv: serde_json::Value = serde_json::from_str(&search).unwrap();
+        assert_eq!(sv["success"], true);
+        assert!(
+            sv["data"]["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["id"] == id),
+            "search_kb_notes 应命中刚创建的笔记"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_read_and_edit_kb_note_workflow() {
+        let (temp, state) = kb_enabled_state();
+        let _ = &temp;
+        let id = crate::knowledge_core::create_kb_impl(
+            &state,
+            "编辑流程",
+            "# 编辑流程\n\nold text here",
+            &[],
+        )
+        .unwrap()
+        .id;
+
+        let read_call = ToolCall {
+            id: "r1".into(),
+            name: "read_kb_note".into(),
+            arguments: serde_json::json!({ "id": id }).to_string(),
+        };
+        let read = dispatch(&state, &read_call).await.unwrap();
+        let rv: serde_json::Value = serde_json::from_str(&read).unwrap();
+        assert_eq!(rv["success"], true);
+        assert!(
+            rv["data"]["body"].as_str().unwrap().contains("old text here"),
+            "read 应返回当前正文"
+        );
+
+        let edit_call = ToolCall {
+            id: "e1".into(),
+            name: "edit_kb_note".into(),
+            arguments: serde_json::json!({
+                "id": id,
+                "old_text": "old text here",
+                "new_text": "new text here",
+                "dry_run": false
+            })
+            .to_string(),
+        };
+        let edit = dispatch(&state, &edit_call).await.unwrap();
+        let ev: serde_json::Value = serde_json::from_str(&edit).unwrap();
+        assert_eq!(ev["success"], true);
+        assert_eq!(ev["data"]["changed"], true);
+
+        // 重新读取确认已改盘
+        let read2 = dispatch(&state, &read_call).await.unwrap();
+        let rv2: serde_json::Value = serde_json::from_str(&read2).unwrap();
+        assert!(
+            rv2["data"]["body"].as_str().unwrap().contains("new text here"),
+            "edit 后正文应被替换"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_edit_kb_note_dry_run_no_write() {
+        let (temp, state) = kb_enabled_state();
+        let _ = &temp;
+        let id = crate::knowledge_core::create_kb_impl(
+            &state,
+            "dry",
+            "# dry\n\nold text here",
+            &[],
+        )
+        .unwrap()
+        .id;
+        let edit_call = ToolCall {
+            id: "e1".into(),
+            name: "edit_kb_note".into(),
+            arguments: serde_json::json!({
+                "id": id,
+                "old_text": "old text here",
+                "new_text": "new text here",
+                "dry_run": true
+            })
+            .to_string(),
+        };
+        let edit = dispatch(&state, &edit_call).await.unwrap();
+        let ev: serde_json::Value = serde_json::from_str(&edit).unwrap();
+        assert_eq!(ev["success"], true);
+        assert_eq!(ev["data"]["changed"], true);
+        assert!(ev["data"]["note"].is_null(), "dry_run 不应回填 note");
+
+        let body = crate::knowledge_core::read_kb_impl(&state, &id).unwrap().body;
+        assert!(body.contains("old text here"), "dry_run 不应落盘");
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_edit_kb_note_not_found() {
+        let (temp, state) = kb_enabled_state();
+        let _ = &temp;
+        let id = crate::knowledge_core::create_kb_impl(&state, "nf", "# nf\n\nx", &[])
+            .unwrap()
+            .id;
+        let edit_call = ToolCall {
+            id: "e1".into(),
+            name: "edit_kb_note".into(),
+            arguments: serde_json::json!({
+                "id": id,
+                "old_text": "不存在",
+                "new_text": "y",
+                "dry_run": false
+            })
+            .to_string(),
+        };
+        let result = dispatch(&state, &edit_call).await;
+        assert!(result.is_err());
+        assert!(
+            result.unwrap_err().contains("old_string not found"),
+            "0 匹配应返回 Conflict 错误"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_dispatch_list_kb_notes_filter() {
+        let (temp, state) = kb_enabled_state();
+        let _ = &temp;
+        crate::knowledge_core::create_kb_impl(
+            &state,
+            "苹果",
+            "# 苹果\n\nfruit",
+            &["水果".to_string()],
+        )
+        .unwrap();
+        crate::knowledge_core::create_kb_impl(
+            &state,
+            "香蕉",
+            "# 香蕉\n\nfruit",
+            &["水果".to_string()],
+        )
+        .unwrap();
+        let call = ToolCall {
+            id: "l1".into(),
+            name: "list_kb_notes".into(),
+            arguments: serde_json::json!({ "filter": "香蕉" }).to_string(),
+        };
+        let result = dispatch(&state, &call).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(v["success"], true);
+        let arr = v["data"].as_array().unwrap();
+        assert_eq!(arr.len(), 1, "按标题关键字过滤应只命中 1 条");
+        assert!(arr[0]["filename"].as_str().unwrap().contains("香蕉"));
+    }
+
+    /// 回归：legacy `search_kb`（业务表 FTS5）与 `search_kb_notes`（Markdown 真源）是两套独立系统。
+    /// 实证 (1) legacy search_kb 命中业务库条目；(2) legacy search_kb 检索不到 Markdown 笔记；
+    /// (3) 同一 Markdown 笔记可由 search_kb_notes 命中。证明 T4 改动未让 dispatch 串台。
+    #[tokio::test]
+    async fn test_dispatch_legacy_search_kb_isolated_from_markdown_notes() {
+        let (temp, state) = kb_enabled_state();
+        let _ = &temp;
+        // 1) 业务库 kb_fts 注入一条可检索条目（独有 ascii 词 zzz）
+        {
+            let db = state.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO kb_fts (source_type, source_id, title, body, project_id) \
+                 VALUES ('project','p-reg','回归测试项目','业务库独有检索词zzz','p-reg')",
+                [],
+            )
+            .unwrap();
+        }
+        // 2) 创建一篇 Markdown 笔记，正文含独有 CJK 词「鲲鹏」
+        let md_id = crate::knowledge_core::create_kb_impl(
+            &state,
+            "MD回归",
+            "# MD回归笔记\n\n鲲鹏专属内容",
+            &[],
+        )
+        .unwrap()
+        .id;
+
+        // 3) legacy search_kb 查业务库词 → 命中业务条目，且不应检索到 Markdown 笔记
+        let biz = ToolCall {
+            id: "b".into(),
+            name: "search_kb".into(),
+            arguments: r#"{"query":"zzz"}"#.into(),
+        };
+        let r = dispatch(&state, &biz).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert_eq!(v["success"], true);
+        let hits = v["data"].as_array().unwrap();
+        assert!(
+            hits.iter().any(|h| h["source_id"].as_str() == Some("p-reg")),
+            "legacy search_kb 应命中业务库条目"
+        );
+        assert!(
+            !hits.iter().any(|h| h["source_id"].as_str() == Some(md_id.as_str())),
+            "legacy search_kb 不应返回 Markdown 笔记（两套系统独立）"
+        );
+
+        // 4) 同一独有词用 search_kb_notes（新系统）应能命中该 Markdown 笔记
+        let md = ToolCall {
+            id: "m".into(),
+            name: "search_kb_notes".into(),
+            arguments: r#"{"query":"鲲鹏"}"#.into(),
+        };
+        let r2 = dispatch(&state, &md).await.unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&r2).unwrap();
+        assert_eq!(v2["success"], true);
+        let hits2 = v2["data"]["hits"].as_array().unwrap();
+        assert!(
+            hits2.iter().any(|h| h["id"].as_str() == Some(md_id.as_str())),
+            "search_kb_notes 应命中 Markdown 笔记"
+        );
     }
 }

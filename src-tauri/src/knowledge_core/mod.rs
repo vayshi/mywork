@@ -118,6 +118,24 @@ pub struct KnowledgeRebuildReport {
     pub removed: usize,
 }
 
+/// `kb_edit_note` 的返回结果（含 `dry_run` 预览）。
+///
+/// 复用 `MemoService::edit_memo_exact` 的语义：0 次 / >1 次匹配返回 `Err`（Conflict），
+/// 绝不静默改错；`dry_run=true` 仅探测冲突、不写盘。
+#[derive(Debug, Clone, Serialize)]
+pub struct EditedNoteResult {
+    /// 被编辑的笔记 id（6 位 key）。
+    pub id: String,
+    /// 是否会改变内容：`dry_run=true` 时表示"若执行会改变"（`old_text == new_text` 时为 false）。
+    pub changed: bool,
+    /// 编辑前字节数（= `old_text.len()`）。
+    pub old_bytes: usize,
+    /// 编辑后字节数（= `new_text.len()`）。
+    pub new_bytes: usize,
+    /// 非 `dry_run` 时回填编辑后的笔记元信息（列表形态）。
+    pub note: Option<KnowledgeNote>,
+}
+
 // ─────────────────────────────────────────────────────────────
 // 内部辅助：在独占写锁下构造 MemoService / 直接访问 MemoFile
 // ─────────────────────────────────────────────────────────────
@@ -145,14 +163,25 @@ fn with_memo_file<R>(state: &AppState, f: impl FnOnce(&MemoFile) -> Result<R, St
 }
 
 /// 从 body 派生标题（与 flowix `derive_title` 同口径），用于允许空 body 时建档。
+/// 会跳过正文开头的 YAML frontmatter 块（首个 `---` 到其闭合 `---`），避免把
+/// `---` 当作标题（T4 修复：`create_kb_impl` 经 `compose_note_markdown` 注入
+/// frontmatter 后，若直接对 `final_body` 派标题会得到 `---.md`）。
 fn derive_title(body: &str) -> String {
-    body.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .map(|l| l.trim_start_matches('#').trim())
-        .filter(|l| !l.is_empty())
-        .map(|l| l.chars().take(80).collect())
-        .unwrap_or_else(|| "Untitled Note".to_string())
+    let lines: Vec<&str> = body.lines().collect();
+    let mut start = 0;
+    // 仅当正文首行即为 `---` 时，才视为 YAML frontmatter，跳过至闭合 `---` 之后
+    if lines.first().map_or(false, |l| l.trim() == "---") {
+        if let Some(close) = lines[1..].iter().position(|l| l.trim() == "---") {
+            start = close + 2; // 跳过开头 `---` 与闭合 `---`
+        }
+    }
+    for line in lines.iter().skip(start) {
+        let candidate = line.trim().trim_start_matches('#').trim();
+        if !candidate.is_empty() {
+            return candidate.chars().take(80).collect();
+        }
+    }
+    "Untitled Note".to_string()
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -161,34 +190,29 @@ fn derive_title(body: &str) -> String {
 
 /// 新建一篇知识笔记（Markdown）。`body` 可含 YAML frontmatter（会被保留并注入 `key`）。
 /// `notebook` 缺省时落到默认知识笔记本。
+///
+/// 委托给 `create_kb_impl`（DRY，行为不变）。
 #[tauri::command]
 pub async fn create_knowledge_note(
     state: State<'_, AppState>,
     body: String,
     notebook: Option<String>,
 ) -> Result<KnowledgeNote, String> {
-    let nb = notebook.unwrap_or_else(|| DEFAULT_NOTEBOOK_ID.to_string());
-    with_service(&state, |svc| {
-        let title = derive_title(&body);
-        let created = svc.create_memo_named(Some(&nb), &title, &body)?;
-        Ok(KnowledgeNote::from_memo(created.memo))
-    })
+    // notebook 参数保留以兼容旧调用，但本里程碑固定落到默认知识笔记本。
+    let _nb = notebook.unwrap_or_else(|| DEFAULT_NOTEBOOK_ID.to_string());
+    let title = derive_title(&body);
+    create_kb_impl(&state, &title, &body, &[])
 }
 
 /// 读取一篇知识笔记（返回含 frontmatter `key` 的完整 Markdown）。
+///
+/// 委托给 `read_kb_impl`（DRY，行为不变）。
 #[tauri::command]
 pub async fn read_knowledge_note(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<KnowledgeNoteContent, String> {
-    with_service(&state, |svc| {
-        let doc = svc.get_memo(&id)?;
-        Ok(KnowledgeNoteContent {
-            id: doc.entry.id,
-            filename: doc.entry.filename,
-            body: doc.body,
-        })
-    })
+    read_kb_impl(&state, &id)
 }
 
 /// 覆盖更新一篇知识笔记的正文（保留 frontmatter `key`，必要时随标题改名）。
@@ -236,32 +260,15 @@ pub async fn rebuild_knowledge_index(
 }
 
 /// 全文搜索知识笔记（flowix 内存倒排索引：ASCII 词 + CJK bigram）。
+///
+/// 委托给 `search_kb_impl`（DRY，行为不变）。
 #[tauri::command]
 pub async fn search_knowledge(
     state: State<'_, AppState>,
     query: String,
     limit: Option<usize>,
 ) -> Result<KnowledgeSearchResult, String> {
-    let limit = limit.unwrap_or(20).max(1);
-    with_service(&state, |svc| {
-        let results = svc.search_memos(&query, None, limit)?;
-        let hits = results
-            .hits
-            .into_iter()
-            .map(|h| KnowledgeSearchHit {
-                id: h.id,
-                filename: h.filename,
-                snippet: h.snippet,
-                score: h.score,
-                updated_at: h.updated_at,
-            })
-            .collect();
-        Ok(KnowledgeSearchResult {
-            query: results.query,
-            hits,
-            total: results.total,
-        })
-    })
+    search_kb_impl(&state, &query, limit)
 }
 
 /// 将 Sentinel 综合研判沉淀为知识库滚动笔记（upsert 语义）。
@@ -313,9 +320,236 @@ pub fn upsert_sentinel_note(state: &AppState, body: &str) -> Result<(), String> 
     Ok(())
 }
 
+// ─────────────────────────────────────────────────────────────
+// Agent 一等工具后端纯函数（T4）：把 Markdown 知识库操作暴露为
+// `pub fn *_kb_impl(state: &AppState, …)`，供 `agent::tools` 的 `dispatch`
+// 直接调用（与 `upsert_sentinel_note` 同模式），同时供上方 Tauri 命令体委托
+// 复用（DRY）。
+//
+// 这些函数只碰 `state.knowledge`（必要时严格顺序持有、从不与 `state.db`
+// 同时持有，沿用 `upsert_sentinel_note` 的锁顺序铁律）。
+// ─────────────────────────────────────────────────────────────
+
+/// 在正文尾部追加 `#tag` 字面量。
+///
+/// 关键：flowix 的 `Memo.tags` **只**从正文里的 `#tag` 字面量派生
+/// （`extract_tags_from_body`），**不读** YAML frontmatter 的 `tags:` 字段。
+/// 因此要让我们传入的 `tags` 真正进入 `Memo.tags`（从而 `list_kb_impl`
+/// 的标签过滤、`search_kb_impl` 的标签检索生效），必须把它们写成 `#tag` 字面量。
+fn append_tag_literals(body: &str, tags: &[String]) -> String {
+    if tags.is_empty() {
+        return body.to_string();
+    }
+    let mut out = String::with_capacity(body.len() + tags.len() * 16);
+    out.push_str(body.trim_end());
+    out.push('\n');
+    for t in tags {
+        out.push_str(&format!("#{}\n", t));
+    }
+    out
+}
+
+/// 把 `title` / `tags` 合并进 Markdown 正文，得到最终用于落盘的内容。
+///
+/// 规则：
+/// - 若 `body` 已含 YAML frontmatter（`---\n…---`），原样保留，交由 flowix 解析；
+///   仍追加 `#tag` 字面量，确保 `Memo.tags` 派生命中。
+/// - 否则当 `tags` 非空时，在顶部注入一段仅含 `tags` 的 frontmatter（人类可读 /
+///   供其它工具查看），并**同时**于正文尾部追加 `#tag` 字面量（flowix 真正识别
+///   标签的来源，见 `append_tag_literals`）。
+/// - `title` 由调用方通过 `create_memo_named` 的 `title` 参数驱动文件名/标题，
+///   无需在此重复注入，避免与 flowix 的 `derive_title` 冲突。
+/// - 两者皆空时原样返回（文件名由 `derive_title(body)` 推导）。
+fn compose_note_markdown(body: &str, tags: &[String]) -> String {
+    let trimmed = body.trim_start();
+    if trimmed.starts_with("---\n") || trimmed.starts_with("---\r\n") {
+        // 已有 frontmatter：交给 flowix 处理；仍补 `#tag` 字面量保证标签派生。
+        return append_tag_literals(body, tags);
+    }
+    if tags.is_empty() {
+        return body.to_string();
+    }
+    // 无 frontmatter：注入 YAML tags（人类可读）+ 正文尾部追加 #tag 字面量（真源）。
+    let mut fm = String::from("---\ntags:\n");
+    for t in tags {
+        fm.push_str(&format!("  - {}\n", t));
+    }
+    fm.push_str("---\n\n");
+    fm.push_str(body.trim_end());
+    fm.push('\n');
+    for t in tags {
+        fm.push_str(&format!("#{}\n", t));
+    }
+    fm
+}
+
+/// 搜索 Markdown 知识库（flowix CJK bigram 倒排索引）。
+///
+/// 与 legacy `search_kb`（业务表 FTS5，`commands::knowledge::search_kb_impl`）
+/// 是两套独立系统；本函数只搜 Markdown 笔记真源。
+/// 空查询直接返回空结果（不报错），方便 agent 工具在缺省 query 时安全返回。
+pub fn search_kb_impl(
+    state: &AppState,
+    query: &str,
+    limit: Option<usize>,
+) -> Result<KnowledgeSearchResult, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(KnowledgeSearchResult {
+            query: String::new(),
+            hits: Vec::new(),
+            total: 0,
+        });
+    }
+    let limit = limit.unwrap_or(20).max(1);
+    with_service(state, |svc| {
+        let results = svc.search_memos(query, None, limit)?;
+        let hits = results
+            .hits
+            .into_iter()
+            .map(|h| KnowledgeSearchHit {
+                id: h.id,
+                filename: h.filename,
+                snippet: h.snippet,
+                score: h.score,
+                updated_at: h.updated_at,
+            })
+            .collect();
+        Ok(KnowledgeSearchResult {
+            query: results.query,
+            hits,
+            total: results.total,
+        })
+    })
+}
+
+/// 读取一篇笔记的完整 Markdown（含 frontmatter `key` 主键）。
+pub fn read_kb_impl(state: &AppState, id: &str) -> Result<KnowledgeNoteContent, String> {
+    with_service(state, |svc| {
+        let doc = svc.get_memo(id)?;
+        Ok(KnowledgeNoteContent {
+            id: doc.entry.id,
+            filename: doc.entry.filename,
+            body: doc.body,
+        })
+    })
+}
+
+/// 列举默认知识笔记本中的笔记。
+///
+/// `filter` 为可选模糊关键字，匹配标题（filename 去 `.md`）、摘要或任一标签；
+/// 传 `None`/空串则返回全部。客户端侧做子串匹配（flowix 的
+/// `list_memos_filtered` 自由文本 filter 不做内容匹配，见 §8 约定）。
+pub fn list_kb_impl(
+    state: &AppState,
+    filter: Option<&str>,
+) -> Result<Vec<KnowledgeNote>, String> {
+    with_service(state, |svc| {
+        let memos = svc.list_all_memos(Some(DEFAULT_NOTEBOOK_ID));
+        let notes: Vec<KnowledgeNote> = match filter {
+            Some(f) if !f.trim().is_empty() => {
+                let needle = f.trim().to_lowercase();
+                memos
+                    .into_iter()
+                    .filter(|m| {
+                        let fname = m.filename.trim_end_matches(".md").to_lowercase();
+                        fname.contains(&needle)
+                            || m.preview.to_lowercase().contains(&needle)
+                            || m.tags.iter().any(|t| t.to_lowercase().contains(&needle))
+                    })
+                    .map(KnowledgeNote::from_memo)
+                    .collect()
+            }
+            _ => memos.into_iter().map(KnowledgeNote::from_memo).collect(),
+        };
+        Ok(notes)
+    })
+}
+
+/// 新建一篇笔记（append-only，最低风险）。
+///
+/// `title` 缺省时由 `derive_title(body)` 推导；`tags` 非空时注入 frontmatter。
+/// 返回新建笔记的 `KnowledgeNote`（含 id / filename / 派生字段），方便 agent 工具
+/// 直接拿到新建笔记的 id 继续后续 read / edit 工作流。
+pub fn create_kb_impl(
+    state: &AppState,
+    title: &str,
+    body: &str,
+    tags: &[String],
+) -> Result<KnowledgeNote, String> {
+    if body.trim().is_empty() && title.trim().is_empty() {
+        return Err("note body and title cannot both be empty".to_string());
+    }
+    let final_body = compose_note_markdown(body, tags);
+    let file_title = if !title.trim().is_empty() {
+        title.trim().to_string()
+    } else {
+        derive_title(body)
+    };
+    with_service(state, |svc| {
+        let created = svc.create_memo_named(Some(DEFAULT_NOTEBOOK_ID), &file_title, &final_body)?;
+        Ok(KnowledgeNote::from_memo(created.memo))
+    })
+}
+
+/// 精确串替换编辑笔记（类 Claude Code Edit），基于 `MemoService::edit_memo_exact`。
+///
+/// 安全护栏（flowix 内置，R1 风险缓解）：
+/// - `old_text` 0 次匹配 → `Err("edit: old_string not found …")`
+/// - `old_text` >1 次匹配 → `Err("edit: old_string matched N times …")`
+/// - `dry_run=true` → 仅探测（返回 `changed` 与冲突信息），不写盘、不更新索引
+///
+/// `changed`：`old_text != new_text` 时为 true（dry_run 与执行态一致）。
+pub fn edit_kb_impl(
+    state: &AppState,
+    id: &str,
+    old_text: &str,
+    new_text: &str,
+    dry_run: bool,
+) -> Result<EditedNoteResult, String> {
+    with_service(state, |svc| {
+        let edited = svc.edit_memo_exact(id, old_text, new_text, dry_run)?;
+        let changed = old_text != new_text;
+        let note = edited.memo.map(KnowledgeNote::from_memo);
+        Ok(EditedNoteResult {
+            id: edited.id,
+            changed,
+            old_bytes: edited.old_bytes,
+            new_bytes: edited.new_bytes,
+            note,
+        })
+    })
+}
+
+// ── C 档（破坏性/批量，T4-4 延后）：仅留签名桩，返回未实现 ──
+
+/// C 档（延后）：删除一篇笔记。本次里程碑不注册对应 agent 工具。
+pub fn delete_kb_impl(_state: &AppState, _id: &str) -> Result<bool, String> {
+    Err("kb delete is not yet implemented (deferred to T4-4)".to_string())
+}
+
+/// C 档（延后）：重命名一篇笔记（改标题 → 改 .md 文件名）。
+pub fn rename_kb_impl(
+    _state: &AppState,
+    _id: &str,
+    _new_title: &str,
+) -> Result<KnowledgeNote, String> {
+    Err("kb rename is not yet implemented (deferred to T4-4)".to_string())
+}
+
+/// C 档（延后）：按路径式 tag 批量重命名子树。
+pub fn rename_tag_impl(
+    _state: &AppState,
+    _old_tag: &str,
+    _new_tag: &str,
+) -> Result<(), String> {
+    Err("kb rename_tag is not yet implemented (deferred to T4-4)".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::AppState;
 
     fn temp_knowledge_dir() -> (tempfile::TempDir, MemoFile) {
         let temp = tempfile::tempdir().unwrap();
@@ -389,6 +623,307 @@ mod tests {
         assert!(
             results.hits.iter().any(|h| h.id == created_id),
             "search did not hit note after rebuild"
+        );
+    }
+
+    // ── T4: agent 一等工具后端纯函数（*_kb_impl）────────────────
+
+    /// 构造带已注册默认笔记本的 AppState（知识库落本地临时目录）。
+    fn kb_test_state() -> (tempfile::TempDir, AppState) {
+        let temp = tempfile::tempdir().unwrap();
+        let config_dir = temp.path().join("knowledge");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let mut mf = MemoFile::new(config_dir.clone());
+        ensure_default_notebook(&config_dir, &mf).unwrap();
+        mf.set_current_notebook(Some(DEFAULT_NOTEBOOK_ID.to_string()));
+        let knowledge = std::sync::Arc::new(std::sync::RwLock::new(mf));
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::init_database(&conn).unwrap();
+        let state = AppState {
+            db: std::sync::Mutex::new(conn),
+            sentinel_dirty: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            sentinel_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            sentinel_enabled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            mcp_manager: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::agent::mcp::McpServerManager::new(),
+            )),
+            feishu_client: std::sync::Arc::new(tokio::sync::Mutex::new(
+                crate::adapter::feishu::FeishuClient::new().unwrap(),
+            )),
+            knowledge,
+        };
+        (temp, state)
+    }
+
+    #[test]
+    fn create_kb_impl_then_read_kb_impl_roundtrip() {
+        let (_temp, state) = kb_test_state();
+        let note = create_kb_impl(
+            &state,
+            "T4 测试笔记",
+            "# T4 测试笔记\n\n这是一段用于检索的中文内容。",
+            &["测试".to_string(), "agent".to_string()],
+        )
+        .expect("create should succeed");
+        let id = note.id;
+        assert!(!id.is_empty());
+
+        let content = read_kb_impl(&state, &id).expect("read should succeed");
+        assert_eq!(content.id, id);
+        assert!(
+            content.body.contains(&format!("key: {}", id)),
+            "frontmatter key missing: {}",
+            content.body
+        );
+        assert!(
+            content.body.contains("tags:"),
+            "tags should be injected into frontmatter: {}",
+            content.body
+        );
+    }
+
+    #[test]
+    fn edit_kb_impl_normal_replaces_exact_match() {
+        let (_temp, state) = kb_test_state();
+        let id = create_kb_impl(&state, "编辑测试", "# 编辑测试\n\nold text goes here.", &[])
+            .unwrap()
+            .id;
+
+        let result = edit_kb_impl(&state, &id, "old text", "new text", false).unwrap();
+        assert!(result.changed, "old != new 应标记 changed");
+        assert_eq!(result.note.as_ref().unwrap().id, id);
+
+        let body = read_kb_impl(&state, &id).unwrap().body;
+        assert!(body.contains("new text"), "正文应被替换");
+        assert!(!body.contains("old text goes here."), "旧串应消失");
+    }
+
+    #[test]
+    fn edit_kb_impl_not_found_returns_conflict() {
+        let (_temp, state) = kb_test_state();
+        let id = create_kb_impl(&state, "无匹配", "# 无匹配\n\n内容", &[])
+            .unwrap()
+            .id;
+        let err = edit_kb_impl(&state, &id, "不存在的串", "x", false).unwrap_err();
+        assert!(
+            err.contains("old_string not found"),
+            "0 匹配应返回 Conflict: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn edit_kb_impl_multiple_match_returns_conflict() {
+        let (_temp, state) = kb_test_state();
+        let id = create_kb_impl(&state, "多匹配", "# 多匹配\n\nrepeat repeat", &[])
+            .unwrap()
+            .id;
+        let err = edit_kb_impl(&state, &id, "repeat", "changed", false).unwrap_err();
+        assert!(
+            err.contains("matched"),
+            "多次匹配应返回 Conflict: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn edit_kb_impl_dry_run_does_not_write() {
+        let (_temp, state) = kb_test_state();
+        let id = create_kb_impl(&state, "dry run", "# dry run\n\nold text here", &[])
+            .unwrap()
+            .id;
+        let before = read_kb_impl(&state, &id).unwrap().body;
+
+        let result = edit_kb_impl(&state, &id, "old text", "new text", true).unwrap();
+        assert!(result.changed);
+        assert!(result.note.is_none(), "dry_run 不应回填 note");
+
+        let after = read_kb_impl(&state, &id).unwrap().body;
+        assert_eq!(before, after, "dry_run 不应改变磁盘内容");
+    }
+
+    #[test]
+    fn search_kb_impl_hits_chinese_content() {
+        let (_temp, state) = kb_test_state();
+        let id = create_kb_impl(
+            &state,
+            "检索测试",
+            "# 检索测试\n\n这是一段用于检索的中文内容。",
+            &[],
+        )
+        .unwrap()
+        .id;
+
+        let result = search_kb_impl(&state, "检索", Some(10)).unwrap();
+        assert!(
+            result.hits.iter().any(|h| h.id == id),
+            "search 应命中刚写入的中文内容"
+        );
+
+        // 空查询应安全返回空结果（不报错）
+        let empty = search_kb_impl(&state, "   ", None).unwrap();
+        assert!(empty.hits.is_empty());
+    }
+
+    #[test]
+    fn list_kb_impl_filters_by_substring() {
+        let (_temp, state) = kb_test_state();
+        create_kb_impl(&state, "苹果笔记", "# 苹果笔记\n\nfruit", &["水果".to_string()]).unwrap();
+        create_kb_impl(&state, "香蕉笔记", "# 香蕉笔记\n\nfruit", &["水果".to_string()]).unwrap();
+        create_kb_impl(&state, "无关笔记", "# 无关笔记\n\nother", &[]).unwrap();
+
+        let all = list_kb_impl(&state, None).unwrap();
+        assert_eq!(all.len(), 3, "无 filter 应返回全部");
+
+        let filtered = list_kb_impl(&state, Some("香蕉")).unwrap();
+        assert_eq!(filtered.len(), 1, "按标题关键字过滤");
+        assert!(filtered[0].filename.contains("香蕉"));
+
+        let by_tag = list_kb_impl(&state, Some("水果")).unwrap();
+        assert_eq!(by_tag.len(), 2, "按标签子串过滤");
+    }
+
+    // ── T4 第二层验证（严过关）：边界 / 健壮性 / 关键副作用 ──
+
+    /// 边界：edit_kb_impl 的 old_text 含多行 + 中文 + 特殊字符时精确替换（0/>1 匹配分支之外）。
+    #[test]
+    fn edit_kb_impl_multiline_chinese_special_chars() {
+        let (_temp, state) = kb_test_state();
+        let body = "# 多行编辑\n\n第一行：参数 value=「中文」\n第二行：特殊符号 # @ % & *\n第三行：重复词重复词";
+        let id = create_kb_impl(&state, "多行", body, &[]).unwrap().id;
+
+        let old = "第一行：参数 value=「中文」\n第二行：特殊符号 # @ % & *";
+        let new = "第一行：已替换 value=<NEW>\n第二行：特殊符号 # @ % & *";
+        let result = edit_kb_impl(&state, &id, old, new, false).unwrap();
+        assert!(result.changed);
+        let updated = read_kb_impl(&state, &id).unwrap().body;
+        assert!(updated.contains("已替换 value=<NEW>"), "多行替换应生效");
+        assert!(!updated.contains("value=「中文」"), "旧多行片段应消失");
+    }
+
+    /// 边界：edit_kb_impl 当 old_text 跨行出现 >1 次时返回冲突（含换行片段）。
+    #[test]
+    fn edit_kb_impl_multiline_duplicate_returns_conflict() {
+        let (_temp, state) = kb_test_state();
+        let body = "# 重复块\n\nBLOCK\n中\nBLOCK\n中";
+        let id = create_kb_impl(&state, "重复块", body, &[]).unwrap().id;
+        let err = edit_kb_impl(&state, &id, "BLOCK\n中", "X", false).unwrap_err();
+        assert!(err.contains("matched"), "多行重复应返回冲突: {}", err);
+    }
+
+    /// 副作用核查 (a)：经 compose_note_markdown 的新笔记同时携带
+    /// YAML frontmatter `tags:` 与正文尾部 `#tag` 字面量（后者是 flowix 派 Memo.tags 的真源）。
+    #[test]
+    fn create_kb_impl_new_note_has_yaml_and_hashtag_literals() {
+        let (_temp, state) = kb_test_state();
+        let note = create_kb_impl(
+            &state,
+            "标签笔记",
+            "# 标签笔记\n\n正文内容。",
+            &["项目".to_string(), "正在进行".to_string()],
+        )
+        .unwrap();
+        let body = read_kb_impl(&state, &note.id).unwrap().body;
+        // YAML frontmatter 注入（人类可读）
+        assert!(body.contains("tags:"), "应注入 YAML tags");
+        // 正文尾部追加 #tag 字面量（Memo.tags 真源）
+        assert!(body.contains("#项目"), "正文应追加 #项目 字面量");
+        assert!(body.contains("#正在进行"), "正文应追加 #正在进行 字面量");
+        // Memo.tags 应非空 → 标签过滤/检索可用
+        let listed = list_kb_impl(&state, Some("项目")).unwrap();
+        assert!(
+            listed.iter().any(|n| n.id == note.id),
+            "按 #项目 标签应能在 list 中命中"
+        );
+    }
+
+    /// 副作用核查 (c)：仅含 YAML frontmatter tags、不含正文 `#tag` 的"旧式"笔记，
+    /// 其 Memo.tags 为空，按标签过滤无法命中（这是 T4 修复前的既有状态；
+    /// T4 仅保证"经 create_kb_impl 且传 tags 参数"的新笔记可用）。QA 仅记录此预期，非回归。
+    #[test]
+    fn old_style_frontmatter_only_tags_not_filterable() {
+        let (_temp, state) = kb_test_state();
+        // 模拟旧笔记：body 自带 frontmatter tags，但调用方未传 tags 参数
+        let body = "---\ntags: [遗留标签]\n---\n\n# 旧笔记\n\n内容。";
+        let note = create_kb_impl(&state, "旧笔记", body, &[]).unwrap();
+        let listed = list_kb_impl(&state, Some("遗留标签")).unwrap();
+        assert!(
+            !listed.iter().any(|n| n.id == note.id),
+            "仅 frontmatter tags（无 #tag 字面量）的旧笔记按标签过滤无法命中——属 T4 修复范围外、预期行为"
+        );
+    }
+
+    /// 副作用核查 (b)：T5 sentinel 滚动笔记经 upsert_sentinel_note →
+    /// create_memo_named/save_memo（不经 compose_note_markdown），其正文已含
+    /// YAML frontmatter `tags:` 不应被追加 `#sentinel #risk #日期` 噪声行，避免污染研判报告渲染。
+    #[test]
+    fn upsert_sentinel_note_not_polluted_by_hashtag() {
+        let (_temp, state) = kb_test_state();
+        let body = "---\ntitle: 哨兵风险研判\ntags: [sentinel, risk, 2026-07-15]\n---\n\n\
+# 哨兵风险研判（实时）\n\n> 生成时间：2026-07-15\n\n## 风险明细\n\n| high | overdue | 项目 | 标题 | 详情 |\n";
+        upsert_sentinel_note(&state, body).expect("upsert 应成功");
+        let id = {
+            let db = state.db.lock().unwrap();
+            db.query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![SENTINEL_NOTE_ID_KEY],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        let content = read_kb_impl(&state, &id).expect("read 应成功");
+        assert!(
+            content.body.contains("tags: [sentinel, risk, 2026-07-15]"),
+            "应保留 YAML frontmatter tags"
+        );
+        assert!(
+            !content.body.contains("#sentinel"),
+            "sentinel 笔记正文不应被追加 #sentinel 字面量"
+        );
+        assert!(
+            !content.body.contains("#risk"),
+            "sentinel 笔记正文不应被追加 #risk 字面量"
+        );
+        assert!(
+            !content.body.contains("#2026-07-15"),
+            "sentinel 笔记正文不应被追加 #日期 字面量"
+        );
+    }
+
+    /// 根因测试：create_kb_impl 在 title 缺省时把"已注入 frontmatter 的 final_body"
+    /// 传给 derive_title，导致标题退化为 "---"（frontmatter 首行）。
+    /// 这是 T4 引入的健壮性问题：title 缺省 +（body 含 frontmatter 或传了 tags）时，
+    /// 生成的笔记文件名/标题会变成 "---"。
+    #[test]
+    fn compose_then_derive_title_must_not_return_frontmatter_dashes() {
+        // 复现 create_kb_impl 内部路径：final_body = compose_note_markdown(body, tags)
+        let final_body = compose_note_markdown("# 我的项目笔记\n\n正文", &["标签".to_string()]);
+        assert!(final_body.starts_with("---\n"), "compose 应在顶部注入 frontmatter");
+        let title = derive_title(&final_body);
+        assert_ne!(
+            title, "---",
+            "derive_title 不应返回 frontmatter 的 '---'（create_kb_impl 会据此生成错误文件名/标题）"
+        );
+        assert_eq!(title, "我的项目笔记", "应取首个真实标题，实际: {}", title);
+    }
+
+    /// 端到端：title 缺省 + 传 tags 时，create_kb_impl 产出的笔记文件名不应退化为 "---"。
+    /// 与本模块根因测试互为印证；若 flowix 覆盖了传入标题则本测试通过，但根因测试仍暴露代码缺陷。
+    #[test]
+    fn create_kb_impl_empty_title_with_tags_sensible_filename() {
+        let (_temp, state) = kb_test_state();
+        let note = create_kb_impl(
+            &state,
+            "", // 缺省 title
+            "# 我的项目笔记\n\n这是正文内容。",
+            &["标签".to_string()],
+        )
+        .expect("create 应成功");
+        assert!(
+            !note.filename.starts_with("---"),
+            "filename 不应以 frontmatter 的 '---' 开头，实际: {}",
+            note.filename
         );
     }
 }

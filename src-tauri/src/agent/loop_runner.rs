@@ -286,6 +286,17 @@ fn build_system_prompt(kb_hits: &[crate::commands::knowledge::KbHit]) -> String 
         }
     }
 
+    // T4：本地 Markdown 知识库笔记工具说明（与上方「业务知识库」是两套独立系统）。
+    prompt.push_str("\n## 本地 Markdown 知识库笔记\n\n");
+    prompt.push_str("除上方「业务知识库」外，你还可以直接读写本地 Markdown 笔记（两套系统相互独立）：\n");
+    prompt.push_str("- `search_kb_notes`：搜索笔记内容（flowix CJK bigram 倒排，中文效果好）\n");
+    prompt.push_str("- `read_kb_note`：读取某篇笔记的完整 Markdown（参数为笔记 id）\n");
+    prompt.push_str("- `list_kb_notes`：列出笔记（可按关键字过滤标题/摘要/标签）\n");
+    prompt.push_str("- `create_kb_note`：新建一篇笔记（body 可含 Markdown，append-only 最低风险）\n");
+    prompt.push_str("- `edit_kb_note`：精确串替换修改笔记（类 Claude Code Edit）。修改前务必先 `read_kb_note` 拿到真实 id 与最新正文，再做精确子串替换；不要凭空重写整篇。\n");
+    prompt.push_str("注意：不要凭空猜测笔记 id，先用 search_kb_notes / list_kb_notes 拿到真实 id 再操作。\n");
+    prompt.push_str("删除 / 改名 / 重命名 tag 等破坏性操作默认不提供；仅当用户在对话中明确要求时才进行，且应先 read 确认目标。\n");
+
     prompt
 }
 
@@ -345,6 +356,21 @@ mod tests {
         assert!(prompt.contains("相关知识库条目"));
         assert!(prompt.contains("量子计算项目"));
         assert!(prompt.contains("研究量子算法"));
+    }
+
+    #[test]
+    fn test_build_system_prompt_mentions_kb_tools() {
+        let prompt = build_system_prompt(&[]);
+        // T4：应说明 Markdown 知识库笔记工具与破坏性操作护栏
+        assert!(prompt.contains("search_kb_notes"), "应提及 search_kb_notes");
+        assert!(prompt.contains("read_kb_note"), "应提及 read_kb_note");
+        assert!(prompt.contains("list_kb_notes"), "应提及 list_kb_notes");
+        assert!(prompt.contains("create_kb_note"), "应提及 create_kb_note");
+        assert!(prompt.contains("edit_kb_note"), "应提及 edit_kb_note");
+        assert!(
+            prompt.contains("破坏性操作"),
+            "应提示破坏性操作护栏"
+        );
     }
 
     #[test]

@@ -1,0 +1,29 @@
+sequenceDiagram
+    autonumber
+    actor User
+    participant Loop as loop_runner
+    participant LLM as RllmProvider
+    participant Disp as tools::dispatch
+    participant KB as knowledge_core *_kb_impl
+    participant Svc as MemoService
+    participant MF as MemoFile
+
+    User->>Loop: user_msg
+    Loop->>Loop: build_system_prompt(kb_hits)
+    Loop->>LLM: chat(messages, system, tools_spec)
+    LLM-->>Loop: tool_call read_kb_note{id}
+    Loop->>Disp: dispatch(state, call)
+    Disp->>KB: read_kb_note_impl(state, id)
+    KB->>Svc: get_memo(id)
+    Svc->>MF: read .md
+    MF-->>Loop: content (via tool_result)
+    Loop->>LLM: push tool_result
+    LLM-->>Loop: tool_call edit_kb_note{id, old_text, new_text}
+    Loop->>Disp: dispatch(state, call)
+    Disp->>KB: edit_kb_note_impl(state, id, old, new, false)
+    KB->>Svc: edit_memo_exact(id, old, new, false)
+    Svc->>MF: write_lock + replace + sync_index
+    MF-->>Loop: EditedNoteResult
+    Loop->>LLM: push tool_result
+    LLM-->>Loop: final answer
+    Loop-->>User: streamed
