@@ -1,24 +1,32 @@
 # Test Coverage Inventory
 
-Generated: 2026-07-08T11:57:45.415Z
+Generated: 2026-07-17T11:30:00.000Z
 
 ## Summary
 
 | Suite | Test Files / Modules | Test Cases | Untested Source Files |
 |---|---|---|---|
-| Frontend (Vitest) | 7 | 37 | 50 |
-| Rust (cargo test) | 6 | 44 | 12 |
+| Frontend (Vitest) | 15 | 76 | 50 |
+| Rust (cargo test) | 16 | 211 | 12 |
 
 ## Frontend Test Files
 
 | Test File | Covers Source | Test Cases |
 |---|---|---|
+| `src\components\common\ConfirmDialog.test.tsx` | `src\components\common\ConfirmDialog` | 5 |
 | `src\components\common\GlobalSearch.test.tsx` | `src\components\common\GlobalSearch` | 5 |
 | `src\components\common\ProgressBar.test.tsx` | `src\components\common\ProgressBar` | 4 |
 | `src\hooks\useAsyncData.test.tsx` | `src\hooks\useAsyncData` | 6 |
-| `src\hooks\useChat.test.ts` | `src\hooks\useChat` | 11 |
-| `src\modules\concierge\PlanCard.test.tsx` | `src\modules\concierge\PlanCard` | 4 |
+| `src\hooks\useChat.test.ts` | `src\hooks\useChat` | 9 |
+| `src\hooks\useCmdK.test.ts` | `src\hooks\useCmdK` | 4 |
+| `src\hooks\useNotify.test.tsx` | `src\hooks\useNotify` | 4 |
+| `src\modules\dashboard\DashboardModule.test.tsx` | `src\modules\dashboard\DashboardModule` | 3 |
+| `src\modules\dashboard\SentinelBar.test.tsx` | `src\modules\dashboard\SentinelBar` | 8 |
+| `src\modules\memory\KnowledgeView.test.tsx` | `src\modules\memory\KnowledgeView` | 8 |
+| `src\modules\projects\BacklogView.test.tsx` | `src\modules\projects\BacklogView` | 4 |
+| `src\modules\projects\ProjectDetail.test.tsx` | `src\modules\projects\ProjectDetail` | 6 |
 | `src\modules\projects\ProjectList.test.tsx` | `src\modules\projects\ProjectList` | 4 |
+| `src\modules\skills\SkillsModule.test.tsx` | `src\modules\skills\SkillsModule` | 3 |
 | `src\stores\appStore.test.ts` | `src\stores\appStore` | 3 |
 
 ## Frontend Untested Source Files
@@ -137,12 +145,24 @@ Generated: 2026-07-08T11:57:45.415Z
 
 | Module | Test Cases |
 |---|---|
-| `src-tauri\src\agent.rs` | 4 |
+| `src-tauri\src\adapter\feishu.rs` | 32 |
+| `src-tauri\src\adapter\http.rs` | 32 |
+| `src-tauri\src\agent\dream.rs` | 34 |
+| `src-tauri\src\agent\mcp.rs` | 32 |
+| `src-tauri\src\agent\sentinel.rs` | 20 |
+| `src-tauri\src\agent\tools.rs` | 34 |
+| `src-tauri\src\agent\types.rs` | 5 |
+| `src-tauri\src\agent\loop_runner.rs` | 6 |
+| `src-tauri\src\commands\bookmarks.rs` | 5 |
 | `src-tauri\src\commands\concierge.rs` | 5 |
-| `src-tauri\src\commands\knowledge.rs` | 7 |
+| `src-tauri\src\commands\knowledge.rs` | 12 |
+| `src-tauri\src\commands\mcp.rs` | 2 |
 | `src-tauri\src\commands\plan.rs` | 5 |
+| `src-tauri\src\commands\projects.rs` | 1 |
 | `src-tauri\src\db.rs` | 5 |
 | `src-tauri\src\fs.rs` | 18 |
+| `src-tauri\src\logger.rs` | 3 |
+| `src-tauri\src\wiki\ingest.rs` | 11 |
 
 ## Rust Untested Modules
 
@@ -161,9 +181,9 @@ Generated: 2026-07-08T11:57:45.415Z
 
 ## Highest-Value Coverage Gaps
 
-1. **Projects module** — ProjectDetail, BacklogView, KanbanBoard, GanttChart, TimeViews have no tests.
-2. **Dashboard module** — DashboardModule, widgets, cards, countdown, pomodoro lack tests.
-3. **Skills module** — SkillsModule and SkillLane lack tests.
-4. **Concierge module** — ConciergeModule and KnowledgeView lack tests.
-5. **Hooks** — useCmdK, useNetworkStatus, useDueNotify, useNotify lack tests.
-6. **Rust command modules** — projects, skills, bookmarks, dashboard, reviews, search, system, concierge, knowledge, fs, agent have no direct unit tests beyond `db.rs`.
+1. **Projects module** — KanbanBoard, GanttChart, TimeViews, ProjectsModule have no tests (ProjectDetail and BacklogView are now covered).
+2. **Dashboard module** — Card, QuickActions, Section, widgets (Countdown, Pomodoro, WeekCalendar), and cards (ProjectsCard, TodoCard) lack tests (DashboardModule and SentinelBar are now covered).
+3. **Skills module** — SkillLane and SkillsModule UI interactions lack tests (SkillsModule has basic render tests).
+4. **Concierge module** — ConciergeModule and PlanCard lack tests (KnowledgeView is now covered).
+5. **Hooks** — useNetworkStatus, useDueNotify lack tests (useCmdK and useNotify are now covered).
+6. **Rust command modules** — skills, bookmarks, dashboard, reviews, search, system, and chat have limited or no direct unit tests beyond `db.rs`, `fs.rs`, and `knowledge.rs`.
