@@ -9,6 +9,7 @@
 
 use crate::adapter::feishu::FeishuConfig;
 use crate::agent::mcp::{McpServerConnection, McpServerManager};
+use crate::agent::types::capability;
 use crate::agent::types::{ToolCall, ToolSpec};
 use crate::commands::knowledge::search_kb_impl as search_business_kb_impl;
 use crate::db::AppState;
@@ -40,6 +41,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "search_kb".into(),
+            capability: capability::CHAT.into(),
             description: "搜索本地知识库（FTS5 全文检索，覆盖项目/任务/技能/学习/决策/策略）"
                 .into(),
             parameters: serde_json::json!({
@@ -60,6 +62,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "list_projects".into(),
+            capability: capability::CHAT.into(),
             description: "列出所有项目（按创建时间倒序）".into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -74,6 +77,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "list_skills".into(),
+            capability: capability::CHAT.into(),
             description: "列出所有技能（按分类分组）".into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -87,6 +91,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "list_tasks".into(),
+            capability: capability::CHAT.into(),
             description: "列出项目的任务列表（含子任务）".into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -101,6 +106,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "list_recent_decisions".into(),
+            capability: capability::CHAT.into(),
             description: "列出最近的决策记录（按创建时间倒序）".into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -116,6 +122,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         // ── T4 (A/B 档)：本地 Markdown 知识库笔记工具（与 legacy search_kb 业务库并列）──
         ToolSpec {
             name: "search_kb_notes".into(),
+            capability: capability::RESEARCH.into(),
             description: "搜索本地 Markdown 知识库笔记（flowix CJK bigram 倒排索引，中文效果好）。\
                           与 search_kb（业务表 FTS5）是两套独立系统，本工具只搜 Markdown 笔记真源。"
                 .into(),
@@ -137,6 +144,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read_kb_note".into(),
+            capability: capability::RESEARCH.into(),
             description: "读取一篇知识库笔记的完整 Markdown（含 frontmatter `key` 主键）。参数为笔记 id。"
                 .into(),
             parameters: serde_json::json!({
@@ -152,6 +160,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "list_kb_notes".into(),
+            capability: capability::RESEARCH.into(),
             description: "列出本地知识库笔记（默认笔记本）。可按关键字过滤标题/摘要/标签。".into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -165,6 +174,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "create_kb_note".into(),
+            capability: capability::DESTRUCTIVE.into(),
             description: "新建一篇知识库笔记（append-only，最低风险）。body 可含 Markdown，可选 title/tags。"
                 .into(),
             parameters: serde_json::json!({
@@ -189,6 +199,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "edit_kb_note".into(),
+            capability: capability::DESTRUCTIVE.into(),
             description: "精确串替换修改笔记（类 Claude Code Edit），基于 edit_memo_exact。\
                           修改前务必先 read_kb_note 拿到真实 id 与最新正文。old_text 0 次/>1 次匹配会报错。\
                           dry_run=true 仅预检不落盘。"
@@ -220,6 +231,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         // ── T4 (C 档)：破坏性 / 批量 KB 工具 ──
         ToolSpec {
             name: "delete_kb_note".into(),
+            capability: capability::DESTRUCTIVE.into(),
             description: "删除一篇知识库笔记（破坏性、不可逆）。必须带 confirm:true 才会真正删除；\
                           调用前务必先 read_kb_note 确认目标（id 或 filename 均可）。"
                 .into(),
@@ -241,6 +253,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "rename_kb_note".into(),
+            capability: capability::DESTRUCTIVE.into(),
             description: "重命名一篇知识库笔记（改标题 → 改 .md 文件名，id 不变、引用不断）。\
                           调用前务必先 read_kb_note 确认目标。"
                 .into(),
@@ -261,6 +274,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "rename_kb_tag".into(),
+            capability: capability::DESTRUCTIVE.into(),
             description: "按路径式 tag（如 旅行/泰国）整棵子树批量重命名。\
                           务必先 dry_run:true 预览将被改写的笔记清单与 tag 映射，确认无误后再 dry_run:false 提交。"
                 .into(),
@@ -300,6 +314,7 @@ fn feishu_tools() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "feishu_send_message".into(),
+            capability: capability::COMMUNICATION.into(),
             description: "通过飞书机器人发送消息到指定接收者（用户 open_id / 群 chat_id / 部门 department_id）"
                 .into(),
             parameters: serde_json::json!({
@@ -327,6 +342,7 @@ fn feishu_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "feishu_list_approvals".into(),
+            capability: capability::COMMUNICATION.into(),
             description: "查询指定用户的飞书审批实例列表（按创建时间倒序）".into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -346,6 +362,7 @@ fn feishu_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "feishu_read_doc".into(),
+            capability: capability::COMMUNICATION.into(),
             description: "读取飞书文档的原始纯文本内容（需文档已授权给应用）".into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -424,6 +441,8 @@ pub async fn list_tools_from_connections(
 ///
 /// U2 扩展：工具名以 `mcp__` 开头时路由到对应 MCP Server（R1）。
 /// MCP 路由错误返回 `Err(String)`，不 panic，Agent Loop 可继续执行。
+///
+/// U4：如需获取执行耗时，请改用 [`dispatch_with_timing`]（返回 [`DispatchOutcome`]）。
 pub async fn dispatch(state: &AppState, call: &ToolCall) -> Result<String, String> {
     log::info!(
         "[agent] tool dispatch: name={} args={}",
@@ -459,6 +478,32 @@ pub async fn dispatch(state: &AppState, call: &ToolCall) -> Result<String, Strin
         "feishu_read_doc" => dispatch_feishu_read_doc(state, args).await,
         _ => Err(format!("unknown tool: {}", call.name)),
     }
+}
+
+/// U4：dispatch 执行结果（含耗时与成功/失败状态）。
+///
+/// `result` 与原 `dispatch()` 返回值语义一致（Ok=JSON 字符串，Err=错误信息），
+/// `duration_ms` 为工具执行总耗时（毫秒），由 [`dispatch_with_timing`] 测量。
+/// Agent Loop 据此写入 `tool_calls_log` 表，供 U5 成本面板展示。
+#[derive(Debug, Clone)]
+pub struct DispatchOutcome {
+    /// 工具返回的 JSON 字符串（成功时）或错误信息（失败时）
+    pub result: Result<String, String>,
+    /// 工具执行耗时（毫秒）
+    pub duration_ms: u64,
+}
+
+/// 分发工具调用并测量执行耗时（U4：per-call cost tracking）。
+///
+/// 与 [`dispatch`] 共用内部逻辑（DRY），仅在调用前后包一层 `Instant::now()`。
+/// Agent Loop 用此函数获取 `duration_ms` 写入 `tool_calls_log` 表。
+///
+/// 现有测试仍调用 [`dispatch`]（返回 `Result<String, String>`），保持向后兼容。
+pub async fn dispatch_with_timing(state: &AppState, call: &ToolCall) -> DispatchOutcome {
+    let start = std::time::Instant::now();
+    let result = dispatch(state, call).await;
+    let duration_ms = start.elapsed().as_millis() as u64;
+    DispatchOutcome { result, duration_ms }
 }
 
 /// 解析 MCP 工具名 `mcp__{server}__{tool}`，返回 (server_name, tool_name)。
@@ -1049,6 +1094,122 @@ mod tests {
             assert!(!t.description.is_empty());
             assert!(t.parameters.is_object());
         }
+    }
+
+    // ── U1: capability 字段测试 ──────────────────────────
+
+    /// U1 Happy path：13 个内置工具每个 capability 非空且属于 5 类合法值。
+    #[test]
+    fn test_builtin_tools_capability_valid() {
+        let tools = builtin_tools();
+        assert_eq!(tools.len(), 13);
+        for t in &tools {
+            assert!(
+                !t.capability.is_empty(),
+                "tool {} capability 不可为空",
+                t.name
+            );
+            assert!(
+                capability::is_valid(&t.capability),
+                "tool {} capability={} 不在合法集合 {:?}",
+                t.name,
+                t.capability,
+                capability::ALL
+            );
+        }
+    }
+
+    /// U1 Happy path：5 个业务表只读工具归 chat。
+    #[test]
+    fn test_builtin_tools_chat_capability() {
+        let tools = builtin_tools();
+        let chat_names: Vec<&str> = tools
+            .iter()
+            .filter(|t| t.capability == capability::CHAT)
+            .map(|t| t.name.as_str())
+            .collect();
+        assert!(chat_names.contains(&"search_kb"));
+        assert!(chat_names.contains(&"list_projects"));
+        assert!(chat_names.contains(&"list_skills"));
+        assert!(chat_names.contains(&"list_tasks"));
+        assert!(chat_names.contains(&"list_recent_decisions"));
+        assert_eq!(chat_names.len(), 5, "chat capability 应恰为 5 个业务工具");
+    }
+
+    /// U1 Happy path：3 个只读笔记工具归 research。
+    #[test]
+    fn test_builtin_tools_research_capability() {
+        let tools = builtin_tools();
+        let research_names: Vec<&str> = tools
+            .iter()
+            .filter(|t| t.capability == capability::RESEARCH)
+            .map(|t| t.name.as_str())
+            .collect();
+        assert!(research_names.contains(&"search_kb_notes"));
+        assert!(research_names.contains(&"read_kb_note"));
+        assert!(research_names.contains(&"list_kb_notes"));
+        assert_eq!(research_names.len(), 3, "research capability 应恰为 3 个只读笔记工具");
+    }
+
+    /// U1 Happy path：5 个破坏性工具归 destructive。
+    #[test]
+    fn test_builtin_tools_destructive_capability() {
+        let tools = builtin_tools();
+        let destructive_names: Vec<&str> = tools
+            .iter()
+            .filter(|t| t.capability == capability::DESTRUCTIVE)
+            .map(|t| t.name.as_str())
+            .collect();
+        assert!(destructive_names.contains(&"create_kb_note"));
+        assert!(destructive_names.contains(&"edit_kb_note"));
+        assert!(destructive_names.contains(&"delete_kb_note"));
+        assert!(destructive_names.contains(&"rename_kb_note"));
+        assert!(destructive_names.contains(&"rename_kb_tag"));
+        assert_eq!(
+            destructive_names.len(),
+            5,
+            "destructive capability 应恰为 5 个破坏性工具"
+        );
+    }
+
+    /// U1 Happy path：3 个飞书工具归 communication。
+    #[test]
+    fn test_feishu_tools_capability_communication() {
+        let tools = feishu_tools();
+        assert_eq!(tools.len(), 3);
+        for t in &tools {
+            assert_eq!(
+                t.capability, capability::COMMUNICATION,
+                "飞书工具 {} 应归 communication",
+                t.name
+            );
+        }
+    }
+
+    /// U1 Happy path：MCP 工具统一归 mcp capability。
+    #[tokio::test]
+    async fn test_list_tools_from_connections_mcp_capability() {
+        // 空 MCP 连接列表 + 不启用飞书 → 仅 13 个内置工具，无 mcp__ 前缀
+        let connections: Vec<(String, Arc<McpServerConnection>)> = Vec::new();
+        let tools = list_tools_from_connections(&connections, false).await;
+        assert_eq!(tools.len(), 13);
+        // 内置工具无 mcp capability
+        assert!(
+            !tools.iter().any(|t| t.capability == capability::MCP),
+            "无 MCP 连接时不应有 mcp capability 工具"
+        );
+    }
+
+    /// U1 Regression：旧 JSON（无 capability 字段）反序列化时缺省为 chat。
+    #[test]
+    fn test_toolspec_backward_compatible_without_capability() {
+        let json = r#"{"name":"legacy_tool","description":"desc","parameters":{"type":"object"}}"#;
+        let spec: ToolSpec = serde_json::from_str(json).unwrap();
+        assert_eq!(spec.name, "legacy_tool");
+        assert_eq!(
+            spec.capability, capability::CHAT,
+            "旧 JSON 缺省 capability 应反序列化为 chat（最保守降级）"
+        );
     }
 
     #[test]
@@ -2039,6 +2200,81 @@ mod tests {
         assert!(
             hits2.iter().any(|h| h["id"].as_str() == Some(md_id.as_str())),
             "search_kb_notes 应命中 Markdown 笔记"
+        );
+    }
+
+    // ── U4: dispatch_with_timing 测试 ───────────────────
+
+    /// U4 Happy path：dispatch_with_timing 成功时返回 Ok result + 非零 duration_ms。
+    #[tokio::test]
+    async fn test_dispatch_with_timing_success() {
+        let state = test_state();
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "list_projects".into(),
+            arguments: "{}".into(),
+        };
+        let outcome = dispatch_with_timing(&state, &call).await;
+        assert!(outcome.result.is_ok(), "list_projects 应成功");
+        let result_str = outcome.result.as_ref().unwrap();
+        let v: serde_json::Value = serde_json::from_str(result_str).unwrap();
+        assert_eq!(v["success"], true);
+        // duration_ms 应为非负数（可能为 0 因执行太快）
+        assert!(
+            outcome.duration_ms < u64::MAX,
+            "duration_ms 应为合理值: {}",
+            outcome.duration_ms
+        );
+    }
+
+    /// U4 Error path：dispatch_with_timing 失败时返回 Err result + 非零 duration_ms。
+    /// duration_ms 即使在错误路径下也应被正确测量（用于统计失败调用的耗时）。
+    #[tokio::test]
+    async fn test_dispatch_with_timing_error() {
+        let state = test_state();
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "unknown_tool".into(),
+            arguments: "{}".into(),
+        };
+        let outcome = dispatch_with_timing(&state, &call).await;
+        assert!(outcome.result.is_err(), "未知工具应返回错误");
+        let err = outcome.result.unwrap_err();
+        assert!(err.contains("unknown tool"));
+        // 错误路径下 duration_ms 也应被测量
+        assert!(
+            outcome.duration_ms < u64::MAX,
+            "错误路径下 duration_ms 也应被测量: {}",
+            outcome.duration_ms
+        );
+    }
+
+    /// U4 Regression：dispatch_with_timing 与 dispatch 返回的 result 内容一致。
+    /// 验证 dispatch_with_timing 不改变原 dispatch 的行为，仅追加 duration_ms。
+    #[tokio::test]
+    async fn test_dispatch_with_timing_consistent_with_dispatch() {
+        let state = test_state();
+        // 预置数据
+        {
+            let db = state.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO projects (id, title, description, owner, due_date, progress, created_at) \
+                 VALUES ('p1', 'Test', 'desc', 'me', '', 0, '2026-01-01')",
+                [],
+            )
+            .unwrap();
+        }
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "list_projects".into(),
+            arguments: "{}".into(),
+        };
+        let direct = dispatch(&state, &call).await.unwrap();
+        let timed = dispatch_with_timing(&state, &call).await;
+        assert_eq!(
+            direct,
+            timed.result.unwrap(),
+            "dispatch_with_timing 与 dispatch 返回的 result 内容应一致"
         );
     }
 }

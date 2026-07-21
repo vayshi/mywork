@@ -204,7 +204,7 @@ fn derive_title(body: &str) -> String {
     let lines: Vec<&str> = body.lines().collect();
     let mut start = 0;
     // 仅当正文首行即为 `---` 时，才视为 YAML frontmatter，跳过至闭合 `---` 之后
-    if lines.first().map_or(false, |l| l.trim() == "---") {
+    if lines.first().is_some_and(|l| l.trim() == "---") {
         if let Some(close) = lines[1..].iter().position(|l| l.trim() == "---") {
             start = close + 2; // 跳过开头 `---` 与闭合 `---`
         }
@@ -610,7 +610,7 @@ pub fn rename_kb_note_impl(
 /// - old/new 非法（规范化失败）→ `Err("rename_kb_tag: invalid ...")`；
 /// - new 已存在 → `Err("rename_kb_tag: target tag already exists: ...")`；
 /// - io 错误 → `Err(String)`（flowix `io::Result` 经 `to_string` 透传）。
-/// `old==new` → 返回空报告（no-op，成功非错误）。
+/// - `old==new` → 返回空报告（no-op，成功非错误）。
 pub fn rename_kb_tag_impl(
     state: &AppState,
     old_tag: &str,
@@ -664,7 +664,7 @@ pub fn rename_kb_tag_impl(
         }
 
         // new 已存在 → AlreadyExists Err（同时覆盖 dry_run 预览与真实提交两种情形）。
-        if memos.iter().any(|m| m.tags.iter().any(|t| *t == new_norm)) {
+        if memos.iter().any(|m| m.tags.contains(&new_norm)) {
             return Err(format!(
                 "rename_kb_tag: target tag already exists: `{new_norm}`"
             ));

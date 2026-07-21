@@ -224,6 +224,8 @@ impl McpServerConnection {
                     .unwrap_or_default(),
                 // input_schema 是 Arc<JsonObject>（Map<String, Value>），需转为 Value::Object
                 parameters: serde_json::Value::Object((*t.input_schema).clone()),
+                // U1：MCP 动态注册工具统一归为 mcp capability
+                capability: crate::agent::types::capability::MCP.to_string(),
             })
             .collect()
     }

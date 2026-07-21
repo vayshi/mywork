@@ -97,6 +97,71 @@ pub struct ToolSpec {
     pub description: String,
     /// 参数 JSON Schema
     pub parameters: serde_json::Value,
+    /// 能力分组（U1：DeepTutor Capabilities 借鉴）。
+    ///
+    /// 取值见 [`capability`] 模块常量（chat / research / destructive / communication / mcp）。
+    /// Agent Loop 据此过滤工具子集，默认场景剔除 destructive，减少 LLM 误调用。
+    /// 旧 JSON 反序列化时缺省为 [`capability::CHAT`]（只读业务查询，最保守降级）。
+    #[serde(default = "default_capability")]
+    pub capability: String,
+}
+
+/// 能力分组常量（U1：DeepTutor Capabilities 借鉴）。
+///
+/// 5 类分类对齐 DeepTutor v1.4.0 设计理念：
+/// - `CHAT`：只读业务表查询（search_kb / list_projects / list_skills / list_tasks / list_recent_decisions）
+/// - `RESEARCH`：只读 Markdown 笔记（search_kb_notes / read_kb_note / list_kb_notes）
+/// - `DESTRUCTIVE`：破坏性 KB 操作（create/edit/delete/rename_kb_*）
+/// - `COMMUNICATION`：外发消息工具（feishu_*）
+/// - `MCP`：MCP 动态注册工具（mcp__*）
+///
+/// `ALL` / `is_valid` 当前仅在 U1 测试中使用；U2 的 `filter_tools_by_capability`
+/// 实现后将作为运行时校验入口。临时 `#[allow(dead_code)]` 消除非 test 构建的 warning。
+#[allow(dead_code)]
+pub mod capability {
+    /// 只读业务表查询
+    pub const CHAT: &str = "chat";
+    /// 只读 Markdown 笔记
+    pub const RESEARCH: &str = "research";
+    /// 破坏性 KB 操作
+    pub const DESTRUCTIVE: &str = "destructive";
+    /// 外发消息工具
+    pub const COMMUNICATION: &str = "communication";
+    /// MCP 动态注册工具
+    pub const MCP: &str = "mcp";
+
+    /// 全部合法 capability 值，供校验使用。
+    pub const ALL: &[&str] = &[CHAT, RESEARCH, DESTRUCTIVE, COMMUNICATION, MCP];
+
+    /// 判断 capability 值是否合法。
+    pub fn is_valid(value: &str) -> bool {
+        ALL.contains(&value)
+    }
+}
+
+/// ToolSpec 反序列化缺省 capability（旧 JSON 兼容）。
+fn default_capability() -> String {
+    capability::CHAT.to_string()
+}
+
+/// 单次 LLM 调用的 token 用量（U4：per-call cost tracking）。
+///
+/// `estimated=true` 表示通过字符数 / 4 本地估算（rllm `StreamChunk::Done`
+/// 不携带 usage 字段时的 fallback）；`false` 表示来自 Provider 真实返回。
+/// Agent Loop 每次迭代结束后由 `RllmProvider::chat` 返回，写入 `tool_calls_log` 表
+/// 供 U5 成本累计查询使用。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Usage {
+    /// 输入 token 数（prompt tokens）
+    pub tokens_in: u64,
+    /// 输出 token 数（completion tokens）
+    pub tokens_out: u64,
+    /// 模型名（来自 RllmProviderConfig.model）
+    pub model: String,
+    /// 是否为本地估算（true=字符数/4 估算，false=Provider 真实返回）。
+    /// `#[serde(default)]` 保证旧 JSON（无此字段）反序列化为 false，向后兼容。
+    #[serde(default)]
+    pub estimated: bool,
 }
 
 /// 流式事件（RllmProvider 通过回调向 Agent Loop 传递增量数据）。
@@ -171,5 +236,44 @@ mod tests {
         assert_eq!(m.role, "tool");
         assert_eq!(m.tool_call_id, "c1");
         assert_eq!(m.tool_name, "", "缺省 tool_name 应反序列化为空字符串");
+    }
+
+    // ── U4: Usage 结构测试 ──────────────────────────────
+
+    /// U4 Happy path：Usage 默认值应为全零 + 空模型 + estimated=false。
+    #[test]
+    fn test_usage_default_zero() {
+        let u = Usage::default();
+        assert_eq!(u.tokens_in, 0);
+        assert_eq!(u.tokens_out, 0);
+        assert_eq!(u.model, "");
+        assert!(!u.estimated, "默认应为非估算（保守降级）");
+    }
+
+    /// U4 Happy path：Usage 序列化 / 反序列化往返一致。
+    #[test]
+    fn test_usage_serialize_roundtrip() {
+        let u = Usage {
+            tokens_in: 1234,
+            tokens_out: 567,
+            model: "claude-3-5-sonnet".to_string(),
+            estimated: true,
+        };
+        let json = serde_json::to_string(&u).unwrap();
+        let u2: Usage = serde_json::from_str(&json).unwrap();
+        assert_eq!(u2.tokens_in, 1234);
+        assert_eq!(u2.tokens_out, 567);
+        assert_eq!(u2.model, "claude-3-5-sonnet");
+        assert!(u2.estimated);
+    }
+
+    /// U4 Regression：Usage JSON 缺少 estimated 字段时反序列化为默认 false。
+    #[test]
+    fn test_usage_backward_compatible_without_estimated() {
+        let json = r#"{"tokens_in":100,"tokens_out":50,"model":"gpt-4o"}"#;
+        let u: Usage = serde_json::from_str(json).unwrap();
+        assert_eq!(u.tokens_in, 100);
+        assert_eq!(u.tokens_out, 50);
+        assert!(!u.estimated, "缺省 estimated 应反序列化为 false");
     }
 }

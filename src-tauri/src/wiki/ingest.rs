@@ -572,51 +572,59 @@ Done."#;
         let _ = fs::remove_dir_all(&wiki_root);
     }
 
-    /// 端到端 AI 集成测试：验证 ingest_source 完整链路。
-    /// 运行时检测 AI provider 可用性：无 provider 时优雅跳过，有 provider 时真实调用。
-    /// 本地手动运行：cargo test --lib wiki::ingest::tests -- --nocapture
+    /// 确定性端到端测试：用固定 AI 输出验证 ingest 写入链路。
+    /// 不依赖外部 AI CLI，确保默认 `cargo test --lib` 可稳定通过。
     #[test]
-    fn test_ingest_source_end_to_end_with_ai() {
+    fn test_ingest_source_end_to_end_with_canned_output() {
         let workspace = make_temp_dir();
         fs::create_dir_all(workspace.join("wiki")).unwrap();
         fs::create_dir_all(workspace.join("raw")).unwrap();
         fs::write(
             workspace.join("raw").join("test.md"),
-            "# 测试文章\n\n这是一篇关于机器学习的测试文章。\n机器学习是人工智能的一个分支。",
+            "# 测试文章\n\n这是一篇关于机器学习的测试文章。",
         )
         .unwrap();
 
-        if crate::adapter::first_available_provider().is_none() {
-            eprintln!("[skip] ingest_source e2e: no AI provider available");
-            let _ = fs::remove_dir_all(&workspace);
-            return;
+        let source_abs = workspace.join("raw").join("test.md");
+        let wiki_root = workspace.join("wiki");
+
+        // 模拟 AI 返回的 JSON
+        let canned_raw = r##"{"entities":["机器学习"],"concepts":["人工智能"],"pages":[{"page_type":"source","title":"测试文章","subdir":"sources","content":"# 测试文章\n\n[[机器学习]] 是 [[人工智能]] 的一个分支。"}],"summary":"一句话摘要"}"##;
+        let ai_output = parse_ai_output(canned_raw).unwrap();
+
+        // 写入页面
+        let mut created_pages: Vec<String> = Vec::new();
+        let mut links_added = 0u32;
+        for page in &ai_output.pages {
+            let file_path = write_generated_page(page, &wiki_root).unwrap();
+            let relative = file_path
+                .strip_prefix(&wiki_root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| file_path.to_string_lossy().to_string());
+            created_pages.push(relative);
+            links_added += count_wikilinks(&page.content);
         }
 
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let result = rt.block_on(ingest_source("raw/test.md", &workspace, None));
+        // 更新 log.md
+        update_log_md(&wiki_root, &source_abs, &created_pages).unwrap();
 
-        match result {
-            Ok(res) => {
-                assert!(!res.created_pages.is_empty(), "应至少创建一个 wiki 页面");
-                let wiki_files: Vec<_> = fs::read_dir(workspace.join("wiki"))
-                    .unwrap()
-                    .flatten()
-                    .collect();
-                assert!(!wiki_files.is_empty(), "wiki 目录应有新生成的文件");
-                let log_content =
-                    fs::read_to_string(workspace.join("wiki").join("log.md")).unwrap_or_default();
-                assert!(log_content.contains("test.md"), "log.md 应含源文件记录");
-            }
-            Err(e) => {
-                // CLI 配置存在但二进制不可执行时优雅跳过（不算测试失败）
-                if e.contains("program not found") || e.contains("No AI provider available") {
-                    eprintln!("[skip] ingest_source e2e: AI CLI not executable: {}", e);
-                    let _ = fs::remove_dir_all(&workspace);
-                    return;
-                }
-                panic!("ingest_source 端到端测试失败: {}", e);
-            }
-        }
+        // 验证结果
+        assert_eq!(created_pages.len(), 1, "应创建一个 wiki 页面");
+        assert!(
+            created_pages[0].contains("测试文章.md"),
+            "页面路径应包含标题"
+        );
+        assert_eq!(links_added, 2, "应统计到 2 个 wikilink");
+
+        let log_path = wiki_root.join("log.md");
+        let log_content = fs::read_to_string(&log_path).unwrap();
+        assert!(log_content.contains("test.md"), "log.md 应含源文件记录");
+        assert!(log_content.contains("测试文章"), "log.md 应含创建页面");
+
+        let written_page = wiki_root.join(&created_pages[0]);
+        assert!(written_page.exists(), "页面文件应存在");
+        let page_content = fs::read_to_string(&written_page).unwrap();
+        assert!(page_content.contains("机器学习"), "页面内容应包含原文");
 
         let _ = fs::remove_dir_all(&workspace);
     }

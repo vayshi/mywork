@@ -79,6 +79,13 @@ fn read_dir_recursive(path: &Path, max_depth: u32, remaining: &mut usize) -> Vec
 /// Canonicalize a path and verify it is within an allowed root directory.
 /// Returns the canonicalized absolute path on success, or an error string
 /// if the path is outside the root or contains dangerous patterns.
+///
+/// 安全契约（TOCTOU 缓解）：
+/// - 对存在的目标，canonicalize 会解析 symlink，返回真实路径后再做 root 比对
+/// - 对存在的 symlink 目标，额外读取 symlink_metadata 拒绝叶子为 symlink 的写入路径
+/// - 对不存在的目标，仅校验 parent canonicalize 后的路径前缀
+///   （调用方在 fs::write 前若被替换为 symlink 属于 TOCTOU 窗口，
+///   高敏感写操作应使用 O_NOFOLLOW 语义或写前再次复检）
 pub fn validate_path(path_str: &str, root: &Path) -> Result<PathBuf, String> {
     let input_path = Path::new(path_str);
 
@@ -138,6 +145,24 @@ pub fn validate_path(path_str: &str, root: &Path) -> Result<PathBuf, String> {
             canonical.display(),
             canonical_root.display()
         ));
+    }
+
+    // 5) 叶子节点符号链接复检（TOCTOU 缓解）：
+    //    若 input_path 本身是 symlink，读取其 target 并校验解析后路径仍在 root 内。
+    //    防止攻击者用指向 root 外的 symlink 绕过前述路径校验。
+    if let Ok(meta) = fs::symlink_metadata(input_path) {
+        if meta.file_type().is_symlink() {
+            let resolved = input_path
+                .canonicalize()
+                .map_err(|e| format!("Failed to resolve symlink '{}': {}", path_str, e))?;
+            if !resolved.starts_with(&canonical_root) {
+                return Err(format!(
+                    "Access denied: symlink '{}' resolves outside workspace '{}'",
+                    path_str,
+                    canonical_root.display()
+                ));
+            }
+        }
     }
 
     Ok(canonical)
@@ -342,6 +367,14 @@ pub fn rename_file(
 /// Parse YAML frontmatter from a markdown file content.
 /// Internal function (no Tauri wrapper) for reuse by other modules.
 /// Returns (frontmatter_json, body).
+///
+/// 解析契约（P2-8 严格化）：
+/// - 结束标记 `---` 必须独占一行（避免值内含 `---` 误判为结束）
+/// - 标量值做类型推断：布尔（true/false/True/False/TRUE/FALSE）→ bool，
+///   整数/浮点 → number，其他 → string
+/// - 数组/对象保持字符串形式（向后兼容现有调用方）
+/// - `#` 开头行视为注释跳过（YAML 语义）
+/// - 未闭合的 frontmatter 返回 `("{}", original_content)`
 pub fn parse_frontmatter_internal(content: &str) -> (String, String) {
     let content_trimmed = content.trim_start();
     if !content_trimmed.starts_with("---") {
@@ -351,14 +384,17 @@ pub fn parse_frontmatter_internal(content: &str) -> (String, String) {
     let after_first = content_trimmed
         .strip_prefix("---")
         .unwrap_or(content_trimmed);
-    let end_idx = after_first.find("---").unwrap_or(0);
 
-    if end_idx == 0 {
-        return ("{}".into(), content.to_string());
-    }
+    // 严格查找结束标记：`---` 必须独占一行（行首 + 行尾，允许 \r）
+    let end_idx = match find_frontmatter_end(after_first) {
+        Some(idx) => idx,
+        None => return ("{}".into(), content.to_string()),
+    };
 
     let frontmatter_raw = &after_first[..end_idx];
-    let body = after_first[end_idx + 3..].trim_start().to_string();
+    let body = after_first[end_idx..]
+        .trim_start_matches(['-', '\r', '\n', ' ', '\t'])
+        .to_string();
 
     let mut map = serde_json::Map::new();
     for line in frontmatter_raw.lines() {
@@ -368,13 +404,54 @@ pub fn parse_frontmatter_internal(content: &str) -> (String, String) {
         }
         if let Some(pos) = line.find(':') {
             let key = line[..pos].trim().to_string();
-            let value = line[pos + 1..].trim().trim_matches('"').to_string();
-            map.insert(key, serde_json::Value::String(value));
+            let raw_value = line[pos + 1..].trim();
+            let value = parse_yaml_scalar(raw_value);
+            map.insert(key, value);
         }
     }
 
     let json = serde_json::Value::Object(map).to_string();
     (json, body)
+}
+
+/// 查找 frontmatter 结束标记：独占一行的 `---`（仅含 `---` + 可选 `\r`）。
+/// 返回该行在 `after_first` 中的起始字节偏移；未找到返回 None。
+fn find_frontmatter_end(after_first: &str) -> Option<usize> {
+    let mut offset = 0usize;
+    for line in after_first.split('\n') {
+        let line_trimmed = line.trim_end_matches('\r').trim();
+        if line_trimmed == "---" {
+            return Some(offset);
+        }
+        offset += line.len() + 1; // +1 为 '\n'
+    }
+    None
+}
+
+/// 解析 YAML 标量值：支持布尔、整数、浮点、字符串。
+/// 数组（`[a, b]`）和嵌套对象保持字符串形式以保持向后兼容。
+fn parse_yaml_scalar(raw: &str) -> serde_json::Value {
+    let trimmed = raw.trim().trim_matches('"');
+
+    // 布尔（YAML 1.1 接受 true/false/True/False/TRUE/FALSE）
+    match trimmed {
+        "true" | "True" | "TRUE" => return serde_json::Value::Bool(true),
+        "false" | "False" | "FALSE" => return serde_json::Value::Bool(false),
+        _ => {}
+    }
+
+    // 整数
+    if let Ok(i) = trimmed.parse::<i64>() {
+        return serde_json::Value::Number(i.into());
+    }
+    // 浮点（拒绝 NaN/Inf，from_f64 会返回 None）
+    if let Ok(f) = trimmed.parse::<f64>() {
+        if let Some(n) = serde_json::Number::from_f64(f) {
+            return serde_json::Value::Number(n);
+        }
+    }
+
+    serde_json::Value::String(trimmed.to_string())
 }
 
 /// Lightweight entry returned by `walk_dir_for_md`.
@@ -565,6 +642,40 @@ mod tests {
         let (json, _) = parse_frontmatter_internal(input);
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["title"].as_str().unwrap(), "Quoted Title");
+    }
+
+    /// P2-8: 值内含 `---` 不应误判为 frontmatter 结束标记。
+    #[test]
+    fn test_parse_frontmatter_value_contains_dashes() {
+        let input = "---\ntitle: foo --- bar\ndesc: a---b\n---\n\nBody.";
+        let (json, body) = parse_frontmatter_internal(input);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["title"].as_str().unwrap(), "foo --- bar");
+        assert_eq!(v["desc"].as_str().unwrap(), "a---b");
+        assert!(body.contains("Body."));
+    }
+
+    /// P2-8: 标量值类型推断（布尔、整数、浮点）。
+    #[test]
+    fn test_parse_frontmatter_type_inference() {
+        let input = "---\nenabled: true\ncount: 42\nratio: 1.25\nname: Alice\n---\n\nBody.";
+        let (json, _) = parse_frontmatter_internal(input);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(v["enabled"].as_bool().unwrap());
+        assert_eq!(v["count"].as_i64().unwrap(), 42);
+        assert!((v["ratio"].as_f64().unwrap() - 1.25).abs() < 1e-9);
+        assert_eq!(v["name"].as_str().unwrap(), "Alice");
+    }
+
+    /// P2-8: Windows 换行符（\r\n）兼容。
+    #[test]
+    fn test_parse_frontmatter_windows_crlf() {
+        let input = "---\r\ntitle: CRLF\r\ncount: 7\r\n---\r\n\r\nBody.";
+        let (json, body) = parse_frontmatter_internal(input);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["title"].as_str().unwrap(), "CRLF");
+        assert_eq!(v["count"].as_i64().unwrap(), 7);
+        assert!(body.contains("Body."));
     }
 
     // ── walk_dir_for_md tests ──

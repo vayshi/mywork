@@ -307,6 +307,10 @@ pub fn run() {
             commands::mcp::mcp_get_config,
             commands::mcp::mcp_set_config,
             commands::mcp::mcp_remove_server,
+            commands::system::get_cost_summary,
+            commands::system::get_tool_call_stats,
+            commands::system::get_model_pricing_config,
+            commands::system::set_model_pricing_config,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Personal OS");

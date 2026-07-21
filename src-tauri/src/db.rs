@@ -352,6 +352,32 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
         CREATE INDEX IF NOT EXISTS idx_learnings_created ON learnings(created_at);
         CREATE INDEX IF NOT EXISTS idx_decisions_status ON decisions(status);
         CREATE INDEX IF NOT EXISTS idx_strategy_docs_category ON strategy_docs(category);
+
+        -- ── U4：per-call cost tracking（工具调用 + LLM 用量日志）──
+        -- 一行 = 一次工具调用；同一次 LLM 调用产生的多个 tool_call 共享同一 llm_call_id
+        -- 与 tokens_in/tokens_out/estimated（复制到每个 tool_call 行）。
+        -- LLM 调用无 tool_call（纯文本响应）时，写一行 tool_name='(text_response)' 记录 usage。
+        -- U5 成本累计查询时用 DISTINCT llm_call_id 去重 LLM 用量，避免重复计算。
+        CREATE TABLE IF NOT EXISTS tool_calls_log (
+            id TEXT PRIMARY KEY,                     -- 行 uuid
+            llm_call_id TEXT DEFAULT '',             -- 同一次 LLM 调用的标识符（uuid，多个 tool_call 共享）
+            iteration INTEGER NOT NULL DEFAULT 0,    -- Agent Loop 第几次迭代
+            tool_name TEXT NOT NULL,                 -- 工具名（纯文本响应时为 '(text_response)'）
+            arguments TEXT DEFAULT '',               -- 工具入参 JSON 字符串
+            result TEXT DEFAULT '',                  -- 工具返回 JSON 字符串（截断 500 字符）
+            success INTEGER NOT NULL DEFAULT 0,      -- 1=成功，0=失败
+            duration_ms INTEGER NOT NULL DEFAULT 0,  -- 工具执行耗时（毫秒）
+            tokens_in INTEGER NOT NULL DEFAULT 0,    -- 本次 LLM 调用的输入 token（多个 tool_call 共享同一值）
+            tokens_out INTEGER NOT NULL DEFAULT 0,   -- 本次 LLM 调用的输出 token（多个 tool_call 共享同一值）
+            model TEXT DEFAULT '',                   -- 模型名
+            estimated INTEGER NOT NULL DEFAULT 0,    -- 1=本地估算，0=真实返回
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_tool_calls_log_created ON tool_calls_log(created_at);
+        CREATE INDEX IF NOT EXISTS idx_tool_calls_log_tool_name ON tool_calls_log(tool_name);
+        CREATE INDEX IF NOT EXISTS idx_tool_calls_log_model ON tool_calls_log(model);
+        CREATE INDEX IF NOT EXISTS idx_tool_calls_log_llm_call_id ON tool_calls_log(llm_call_id);
         ",
     )
     .map_err(|e| {
@@ -428,6 +454,11 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
 
 /// 检查并补全 skills 表的 category/sort_order 字段。
 /// 独立成 pub 函数，便于在命令层做兜底调用（防止 init_database 静默失败导致 schema 不一致）。
+///
+/// U3：新增 soul / capabilities / allowed_tools 三列（DEFAULT NULL，向后兼容）。
+/// - soul：人格描述字符串（DeepTutor SKILL.md 规范）
+/// - capabilities：capability 白名单 JSON 数组字符串（如 `["chat","research"]`）
+/// - allowed_tools：工具名白名单 JSON 数组字符串（如 `["search_kb_notes"]`）
 pub fn ensure_skills_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     let mut cols = conn.prepare("PRAGMA table_info(skills)")?;
     let mut col_names: Vec<String> = Vec::new();
@@ -448,6 +479,10 @@ pub fn ensure_skills_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             [],
         )?;
     }
+    // U3：DeepTutor SKILL.md 规范扩展字段（DEFAULT NULL，非空表迁移安全）
+    add_column_if_missing(conn, "skills", "soul", "TEXT DEFAULT NULL")?;
+    add_column_if_missing(conn, "skills", "capabilities", "TEXT DEFAULT NULL")?;
+    add_column_if_missing(conn, "skills", "allowed_tools", "TEXT DEFAULT NULL")?;
     Ok(())
 }
 
@@ -755,6 +790,115 @@ mod tests {
             })
             .unwrap();
         assert_eq!(val, "light");
+    }
+
+    // ── U4: tool_calls_log 表 schema 测试 ──────────────
+
+    /// U4：tool_calls_log 表应被 init_database 创建，且包含全部 13 个字段。
+    #[test]
+    fn test_tool_calls_log_table_created() {
+        let conn = setup_test_db();
+        let cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(tool_calls_log)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        // 13 个字段
+        assert_eq!(cols.len(), 13, "tool_calls_log 应有 13 个字段: {:?}", cols);
+        // 必需字段全部存在
+        for required in [
+            "id",
+            "llm_call_id",
+            "iteration",
+            "tool_name",
+            "arguments",
+            "result",
+            "success",
+            "duration_ms",
+            "tokens_in",
+            "tokens_out",
+            "model",
+            "estimated",
+            "created_at",
+        ] {
+            assert!(
+                cols.contains(&required.to_string()),
+                "字段 {} 应存在: {:?}",
+                required,
+                cols
+            );
+        }
+    }
+
+    /// U4：tool_calls_log 表应能插入一条完整记录，并按 llm_call_id 去重查询 LLM 用量。
+    /// 此测试验证 U5 成本累计查询的 SQL 模式可行。
+    #[test]
+    fn test_tool_calls_log_insert_and_dedup_query() {
+        let conn = setup_test_db();
+        // 模拟一次 LLM 调用产生 2 个 tool_call（共享同一 llm_call_id 与 usage）
+        conn.execute(
+            "INSERT INTO tool_calls_log (id, llm_call_id, iteration, tool_name, arguments, result, success, duration_ms, tokens_in, tokens_out, model, estimated) \
+             VALUES ('r1','llm-uuid-1',1,'search_kb','{\"q\":\"x\"}','{\"hits\":[]}',1,15,100,20,'gpt-4o',1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tool_calls_log (id, llm_call_id, iteration, tool_name, arguments, result, success, duration_ms, tokens_in, tokens_out, model, estimated) \
+             VALUES ('r2','llm-uuid-1',1,'list_projects','{}','[]',1,8,100,20,'gpt-4o',1)",
+            [],
+        )
+        .unwrap();
+        // 第二次 LLM 调用（不同 llm_call_id）产生 1 个 tool_call
+        conn.execute(
+            "INSERT INTO tool_calls_log (id, llm_call_id, iteration, tool_name, arguments, result, success, duration_ms, tokens_in, tokens_out, model, estimated) \
+             VALUES ('r3','llm-uuid-2',2,'read_kb_note','{\"id\":\"a1\"}','body',1,30,150,40,'gpt-4o',1)",
+            [],
+        )
+        .unwrap();
+
+        // U5 查询模式 1：总 LLM 成本（DISTINCT llm_call_id 去重，避免重复计算）
+        let (total_in, total_out): (i64, i64) = conn
+            .query_row(
+                "SELECT SUM(tokens_in), SUM(tokens_out) FROM \
+                 (SELECT DISTINCT llm_call_id, tokens_in, tokens_out FROM tool_calls_log \
+                  WHERE llm_call_id != '')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(total_in, 250, "总 tokens_in 应为 100 + 150 = 250");
+        assert_eq!(total_out, 60, "总 tokens_out 应为 20 + 40 = 60");
+
+        // U5 查询模式 2：工具调用次数（不需去重，每行就是一次工具调用）
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tool_calls_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 3, "应有 3 次工具调用记录");
+
+        // U5 查询模式 3：按工具名聚合调用次数
+        let search_kb_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tool_calls_log WHERE tool_name='search_kb'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(search_kb_count, 1);
+
+        // U5 查询模式 4：按模型分组成本
+        let (model_in, model_out): (i64, i64) = conn
+            .query_row(
+                "SELECT SUM(tokens_in), SUM(tokens_out) FROM \
+                 (SELECT DISTINCT llm_call_id, tokens_in, tokens_out, model FROM tool_calls_log \
+                  WHERE model='gpt-4o')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(model_in, 250);
+        assert_eq!(model_out, 60);
     }
 
     /// v1.2 迁移：模拟「旧版数据库」（缺新列、无 task_relations 表），

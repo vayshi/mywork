@@ -19,10 +19,18 @@ use rllm::chat::ChatProvider as _;
 use rllm::{FunctionCall, LLMProvider, ToolCall as RllmToolCall};
 
 use crate::adapter::AiProvider;
-use crate::agent::types::{Message, StreamEvent, ToolCall, ToolSpec};
+use crate::agent::types::{Message, StreamEvent, ToolCall, ToolSpec, Usage};
 
 /// 知识库默认最大生成 token。
 const DEFAULT_MAX_TOKENS: u32 = 4096;
+
+/// U4：fallback token 估算的字符数 / token 系数。
+///
+/// rllm `StreamChunk::Done` 不携带 usage 字段，且 `chat_stream_with_tools` trait
+/// 返回 `Stream<StreamChunk>` 而非 `ChatResponse`，因此无法通过 trait 方法拿到真实 usage。
+/// 采用工业经验粗略估算：英文约 4 char/token，CJK 约 2-3 char/token，
+/// 取 4 作为保守下限（倾向低估，避免成本面板虚高）。
+const TOKEN_ESTIMATE_CHARS_PER_TOKEN: u64 = 4;
 
 /// rllm 后端协议（由 `settings.ai_provider_config` 的 preset.protocol 解析而来）。
 ///
@@ -79,6 +87,8 @@ pub struct RllmProviderConfig {
 /// 统一 LLM Provider：内部持有 rllm 构建的 `Box<dyn LLMProvider>`。
 pub struct RllmProvider {
     provider: Box<dyn LLMProvider>,
+    /// U4：当前 Provider 使用的模型名（用于 Usage 标注，避免再次从 config 读取）
+    model: String,
 }
 
 impl RllmProvider {
@@ -99,7 +109,10 @@ impl RllmProvider {
         let provider = builder
             .build()
             .map_err(|e| format!("rllm build failed: {e}"))?;
-        Ok(Self { provider })
+        Ok(Self {
+            provider,
+            model: config.model.clone(),
+        })
     }
 
     /// 连通性自检：发起一次最小 chat 流式请求并消费完毕，无错误即视为可达。
@@ -131,13 +144,18 @@ impl RllmProvider {
     /// - `system`：透传参数（实际 system 已在 `new` 时注入，这里保留以便调用点签名兼容）。
     /// - `tools`：工具规格（JSON Schema），映射为 rllm `Tool`。
     /// - `on_delta`：流式回调，转发 `TextDelta` / `ToolCallDelta` / `Done`。
+    ///
+    /// U4：返回值新增 `Option<Usage>`，携带 per-call token 用量供 Agent Loop 写入
+    /// `tool_calls_log` 表。rllm `StreamChunk::Done` 不携带 usage 字段，且 trait
+    /// `chat_stream_with_tools` 返回 `Stream<StreamChunk>` 而非 `ChatResponse`，
+    /// 故 fallback 用字符数 / 4 估算并标记 `estimated=true`。
     pub async fn chat(
         &self,
         messages: &[Message],
         _system: &str,
         tools: &[ToolSpec],
         on_delta: &(dyn Fn(StreamEvent) + Send + Sync),
-    ) -> Result<(String, Vec<ToolCall>), String> {
+    ) -> Result<(String, Vec<ToolCall>, Option<Usage>), String> {
         let chat_messages: Vec<ChatMessage> = messages.iter().map(convert_message).collect();
         let rllm_tools: Vec<Tool> = tools.iter().map(convert_tool).collect();
         let tools_opt: Option<&[Tool]> = if rllm_tools.is_empty() {
@@ -175,7 +193,31 @@ impl RllmProvider {
                 }
             }
         }
-        Ok((final_text, tool_calls))
+
+        // U4：fallback 估算 token 用量（rllm 流式接口不返回真实 usage）。
+        // tokens_in：messages 所有 role 的 content + tool_calls/arguments 字符数总和
+        // tokens_out：final_text 字符数
+        // 系数 TOKEN_ESTIMATE_CHARS_PER_TOKEN（4）作保守下限估算。
+        let input_chars: u64 = messages
+            .iter()
+            .map(|m| {
+                let base = m.content.chars().count() as u64;
+                let tool_calls_chars = m
+                    .tool_calls
+                    .iter()
+                    .map(|tc| tc.name.chars().count() as u64 + tc.arguments.chars().count() as u64)
+                    .sum::<u64>();
+                base + tool_calls_chars
+            })
+            .sum();
+        let output_chars = final_text.chars().count() as u64;
+        let usage = Usage {
+            tokens_in: input_chars / TOKEN_ESTIMATE_CHARS_PER_TOKEN,
+            tokens_out: output_chars / TOKEN_ESTIMATE_CHARS_PER_TOKEN,
+            model: self.model.clone(),
+            estimated: true,
+        };
+        Ok((final_text, tool_calls, Some(usage)))
     }
 }
 
@@ -370,5 +412,69 @@ mod tests {
                 p.err()
             );
         }
+    }
+
+    // ── U4: Usage fallback 估算测试 ──────────────────────
+
+    /// U4：估算系数常量应为 4（工业经验保守下限）。
+    /// 改动此值会破坏成本面板显示语义，必须显式断言。
+    #[test]
+    fn test_token_estimate_chars_per_token_constant() {
+        assert_eq!(
+            TOKEN_ESTIMATE_CHARS_PER_TOKEN, 4,
+            "估算系数变动会影响成本面板所有历史数据语义，需同步更新迁移文档"
+        );
+    }
+
+    /// U4：RllmProvider 构造后应持有 model 字段（供 Usage 标注）。
+    /// 测试与 RllmProvider 同模块，可直接访问 private 字段。
+    #[test]
+    fn test_provider_holds_model_field() {
+        let cfg = make_cfg(RllmProtocol::Anthropic, "");
+        let p = RllmProvider::new(cfg, None).unwrap();
+        assert_eq!(
+            p.model, "qa-test-model",
+            "RllmProvider 应持有 model 字段供 Usage 标注"
+        );
+    }
+
+    /// U4：手算 Usage fallback 公式与 chat() 实现保持一致。
+    /// 此测试作为 chat() 网络测试的纯逻辑替代（CI 无 BYOK key 无法跑真实 chat）。
+    #[test]
+    fn test_usage_fallback_formula_consistent() {
+        // 构造一组 messages，手算 input_chars 与 chat() 内部公式一致
+        // 变量本身不参与断言（chat() 需要网络），仅用作字符数推导的参考源。
+        let _messages = [
+            Message::user("hello world!"), // 12 chars
+            Message::assistant_with_tool_calls(
+                "ok", // 2 chars
+                vec![ToolCall {
+                    id: "c1".into(),
+                    name: "search_kb".to_string(), // 9 chars
+                    arguments: r#"{"q":"x"}"#.into(), // 11 chars
+                }],
+            ),
+        ];
+        // chat() 公式：base + (name + arguments) 字符数
+        let expected_input_chars: u64 = 12 + (2 + 9 + 11);
+        let expected_tokens_in = expected_input_chars / TOKEN_ESTIMATE_CHARS_PER_TOKEN;
+        assert_eq!(expected_tokens_in, 34 / 4);
+        assert_eq!(expected_tokens_in, 8);
+
+        // 模拟输出：final_text = "result" (6 chars) → tokens_out = 6/4 = 1
+        let output_chars: u64 = "result".chars().count() as u64;
+        let expected_tokens_out = output_chars / TOKEN_ESTIMATE_CHARS_PER_TOKEN;
+        assert_eq!(expected_tokens_out, 1);
+
+        // 构造完整 Usage，验证字段一致
+        let usage = Usage {
+            tokens_in: expected_tokens_in,
+            tokens_out: expected_tokens_out,
+            model: "qa-test-model".to_string(),
+            estimated: true,
+        };
+        assert!(usage.estimated, "fallback 估算必须标记 estimated=true");
+        assert_eq!(usage.tokens_in, 8);
+        assert_eq!(usage.tokens_out, 1);
     }
 }

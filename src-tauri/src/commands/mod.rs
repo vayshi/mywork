@@ -106,6 +106,18 @@ pub struct Skill {
     pub file_path: String,
     pub category: String,
     pub sort_order: i32,
+    /// U3：人格描述（DeepTutor SKILL.md `soul` 字段）。
+    /// 切换该 skill 时注入 system prompt，改变 agent 行为（Phase 2 生效）。
+    #[serde(default)]
+    pub soul: Option<String>,
+    /// U3：capability 白名单（DeepTutor SKILL.md `capabilities` 字段）。
+    /// 切换该 skill 时仅暴露这些 capability 的工具子集（Phase 2 生效）。
+    #[serde(default)]
+    pub capabilities: Option<Vec<String>>,
+    /// U3：工具名白名单（DeepTutor SKILL.md `allowed_tools` 字段）。
+    /// 精确到工具名，与 capabilities 取交集（Phase 2 生效）。
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

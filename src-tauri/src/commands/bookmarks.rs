@@ -219,8 +219,9 @@ pub fn create_bookmark(
     description: Option<String>,
     tags: Option<Vec<String>>,
 ) -> Result<Bookmark, String> {
+    let start = std::time::Instant::now();
     log::info!(
-        "[bookmarks] create_bookmark: title={} category={}",
+        "[bookmarks] create_bookmark: start title={} category={}",
         title,
         category
     );
@@ -230,7 +231,8 @@ pub fn create_bookmark(
         serde_json::to_string(&tags.unwrap_or_default()).unwrap_or_else(|_| "[]".into());
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[bookmarks] create_bookmark lock failed: title={} error={}",
+            "[bookmarks] create_bookmark lock failed: duration_ms={} title={} error={}",
+            start.elapsed().as_millis(),
             title,
             e
         );
@@ -242,7 +244,12 @@ pub fn create_bookmark(
         params![id, category, title, url, desc, tags_json],
     )
     .map_err(|e| {
-        log::error!("[bookmarks] create_bookmark db failed: title={} error={}", title, e);
+        log::error!(
+            "[bookmarks] create_bookmark db failed: duration_ms={} title={} error={}",
+            start.elapsed().as_millis(),
+            title,
+            e
+        );
         e.to_string()
     })?;
     let now = db
@@ -253,7 +260,8 @@ pub fn create_bookmark(
         )
         .map_err(|e| {
             log::error!(
-                "[bookmarks] create_bookmark query now failed: id={} error={}",
+                "[bookmarks] create_bookmark query now failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -275,6 +283,11 @@ pub fn create_bookmark(
         updated_at: now.1,
     };
     upsert_bookmark_fts(&db, &bookmark)?;
+    log::info!(
+        "[bookmarks] create_bookmark: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(bookmark)
 }
 
@@ -289,13 +302,19 @@ pub fn update_bookmark(
     description: Option<String>,
     tags: Option<Vec<String>>,
 ) -> Result<(), String> {
-    log::info!("[bookmarks] update_bookmark: id={} title={}", id, title);
+    let start = std::time::Instant::now();
+    log::info!(
+        "[bookmarks] update_bookmark: start id={} title={}",
+        id,
+        title
+    );
     let desc = description.unwrap_or_default();
     let tags_json =
         serde_json::to_string(&tags.unwrap_or_default()).unwrap_or_else(|_| "[]".into());
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[bookmarks] update_bookmark lock failed: id={} error={}",
+            "[bookmarks] update_bookmark lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -308,7 +327,8 @@ pub fn update_bookmark(
     )
     .map_err(|e| {
         log::error!(
-            "[bookmarks] update_bookmark db failed: id={} error={}",
+            "[bookmarks] update_bookmark db failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -319,7 +339,8 @@ pub fn update_bookmark(
         .prepare(&format!("{BOOKMARK_SELECT} WHERE id=?1"))
         .map_err(|e| {
             log::error!(
-                "[bookmarks] update_bookmark prepare select failed: id={} error={}",
+                "[bookmarks] update_bookmark prepare select failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -327,13 +348,19 @@ pub fn update_bookmark(
         })?;
     let b = stmt.query_row(params![id], row_to_bookmark).map_err(|e| {
         log::error!(
-            "[bookmarks] update_bookmark query failed: id={} error={}",
+            "[bookmarks] update_bookmark query failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
         e.to_string()
     })?;
     upsert_bookmark_fts(&db, &b)?;
+    log::info!(
+        "[bookmarks] update_bookmark: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
@@ -344,10 +371,12 @@ pub fn update_bookmark_notes(
     id: String,
     notes: String,
 ) -> Result<(), String> {
-    log::info!("[bookmarks] update_bookmark_notes: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[bookmarks] update_bookmark_notes: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[bookmarks] update_bookmark_notes lock failed: id={} error={}",
+            "[bookmarks] update_bookmark_notes lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -359,7 +388,8 @@ pub fn update_bookmark_notes(
     )
     .map_err(|e| {
         log::error!(
-            "[bookmarks] update_bookmark_notes db failed: id={} error={}",
+            "[bookmarks] update_bookmark_notes db failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -369,7 +399,8 @@ pub fn update_bookmark_notes(
         .prepare(&format!("{BOOKMARK_SELECT} WHERE id=?1"))
         .map_err(|e| {
             log::error!(
-                "[bookmarks] update_bookmark_notes prepare select failed: id={} error={}",
+                "[bookmarks] update_bookmark_notes prepare select failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -377,23 +408,31 @@ pub fn update_bookmark_notes(
         })?;
     let b = stmt.query_row(params![id], row_to_bookmark).map_err(|e| {
         log::error!(
-            "[bookmarks] update_bookmark_notes query failed: id={} error={}",
+            "[bookmarks] update_bookmark_notes query failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
         e.to_string()
     })?;
     upsert_bookmark_fts(&db, &b)?;
+    log::info!(
+        "[bookmarks] update_bookmark_notes: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
 /// 切换收藏状态。
 #[tauri::command]
 pub fn toggle_bookmark_favorite(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[bookmarks] toggle_bookmark_favorite: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[bookmarks] toggle_bookmark_favorite: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[bookmarks] toggle_bookmark_favorite lock failed: id={} error={}",
+            "[bookmarks] toggle_bookmark_favorite lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -406,22 +445,30 @@ pub fn toggle_bookmark_favorite(state: State<AppState>, id: String) -> Result<()
     )
     .map_err(|e| {
         log::error!(
-            "[bookmarks] toggle_bookmark_favorite db failed: id={} error={}",
+            "[bookmarks] toggle_bookmark_favorite db failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
         e.to_string()
     })?;
+    log::info!(
+        "[bookmarks] toggle_bookmark_favorite: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
 /// 切换归档状态。
 #[tauri::command]
 pub fn toggle_bookmark_archived(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[bookmarks] toggle_bookmark_archived: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[bookmarks] toggle_bookmark_archived: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[bookmarks] toggle_bookmark_archived lock failed: id={} error={}",
+            "[bookmarks] toggle_bookmark_archived lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -434,7 +481,8 @@ pub fn toggle_bookmark_archived(state: State<AppState>, id: String) -> Result<()
     )
     .map_err(|e| {
         log::error!(
-            "[bookmarks] toggle_bookmark_archived db failed: id={} error={}",
+            "[bookmarks] toggle_bookmark_archived db failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -449,7 +497,8 @@ pub fn toggle_bookmark_archived(state: State<AppState>, id: String) -> Result<()
         )
         .map_err(|e| {
             log::error!(
-                "[bookmarks] toggle_bookmark_archived query archived failed: id={} error={}",
+                "[bookmarks] toggle_bookmark_archived query archived failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -462,7 +511,8 @@ pub fn toggle_bookmark_archived(state: State<AppState>, id: String) -> Result<()
         )
         .map_err(|e| {
             log::error!(
-                "[bookmarks] toggle_bookmark_archived delete fts failed: id={} error={}",
+                "[bookmarks] toggle_bookmark_archived delete fts failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -473,7 +523,8 @@ pub fn toggle_bookmark_archived(state: State<AppState>, id: String) -> Result<()
             .prepare(&format!("{BOOKMARK_SELECT} WHERE id=?1"))
             .map_err(|e| {
                 log::error!(
-                    "[bookmarks] toggle_bookmark_archived prepare select failed: id={} error={}",
+                    "[bookmarks] toggle_bookmark_archived prepare select failed: duration_ms={} id={} error={}",
+                    start.elapsed().as_millis(),
                     id,
                     e
                 );
@@ -481,7 +532,8 @@ pub fn toggle_bookmark_archived(state: State<AppState>, id: String) -> Result<()
             })?;
         let b = stmt.query_row(params![id], row_to_bookmark).map_err(|e| {
             log::error!(
-                "[bookmarks] toggle_bookmark_archived query failed: id={} error={}",
+                "[bookmarks] toggle_bookmark_archived query failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -489,16 +541,23 @@ pub fn toggle_bookmark_archived(state: State<AppState>, id: String) -> Result<()
         })?;
         upsert_bookmark_fts(&db, &b)?;
     }
+    log::info!(
+        "[bookmarks] toggle_bookmark_archived: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 
 /// 删除书签（同时清理 FTS）。
 #[tauri::command]
 pub fn delete_bookmark(state: State<AppState>, id: String) -> Result<(), String> {
-    log::info!("[bookmarks] delete_bookmark: id={}", id);
+    let start = std::time::Instant::now();
+    log::info!("[bookmarks] delete_bookmark: start id={}", id);
     let db = state.db.lock().map_err(|e| {
         log::error!(
-            "[bookmarks] delete_bookmark lock failed: id={} error={}",
+            "[bookmarks] delete_bookmark lock failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
@@ -507,7 +566,8 @@ pub fn delete_bookmark(state: State<AppState>, id: String) -> Result<(), String>
     db.execute("DELETE FROM bookmarks WHERE id=?1", params![id])
         .map_err(|e| {
             log::error!(
-                "[bookmarks] delete_bookmark db failed: id={} error={}",
+                "[bookmarks] delete_bookmark db failed: duration_ms={} id={} error={}",
+                start.elapsed().as_millis(),
                 id,
                 e
             );
@@ -519,12 +579,18 @@ pub fn delete_bookmark(state: State<AppState>, id: String) -> Result<(), String>
     )
     .map_err(|e| {
         log::error!(
-            "[bookmarks] delete_bookmark delete fts failed: id={} error={}",
+            "[bookmarks] delete_bookmark delete fts failed: duration_ms={} id={} error={}",
+            start.elapsed().as_millis(),
             id,
             e
         );
         e.to_string()
     })?;
+    log::info!(
+        "[bookmarks] delete_bookmark: done duration_ms={} id={}",
+        start.elapsed().as_millis(),
+        id
+    );
     Ok(())
 }
 

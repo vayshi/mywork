@@ -429,8 +429,11 @@ async fn call_ai(app: &AppHandle, prompt: &str) -> Result<String, String> {
             e
         })?;
         let messages = vec![crate::agent::types::Message::user(prompt.to_string())];
-        let on_delta = |ev| if let crate::agent::types::StreamEvent::TextDelta(_) = ev {};
-        let (text, _tool_calls) = provider
+        let on_delta = |ev: crate::agent::types::StreamEvent| {
+            if let crate::agent::types::StreamEvent::TextDelta(_) = ev {}
+        };
+        // U4：chat() 返回 (text, tool_calls, Option<Usage>)，dream 不使用工具，丢弃 tool_calls 与 usage
+        let (text, _tool_calls, _usage) = provider
             .chat(&messages, "", &[], &on_delta)
             .await
             .map_err(|e| {

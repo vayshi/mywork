@@ -24,13 +24,20 @@ pub fn get_skills(state: State<AppState>) -> Result<Vec<Skill>, String> {
         e.to_string()
     })?;
     let mut stmt = db
-        .prepare("SELECT id, title, excerpt, tags, file_path, category, sort_order FROM skills ORDER BY category ASC, sort_order ASC, updated_at DESC")
+        .prepare("SELECT id, title, excerpt, tags, file_path, category, sort_order, soul, capabilities, allowed_tools FROM skills ORDER BY category ASC, sort_order ASC, updated_at DESC")
         .map_err(|e| {
             log::error!("[skills] get_skills prepare failed: error={}", e);
             e.to_string()
         })?;
     let rows = stmt
         .query_map([], |row| {
+            // U3：capabilities / allowed_tools 在 DB 中存储为 JSON 字符串，此处反序列化为 Vec<String>
+            let capabilities_str: Option<String> = row.get(8).ok();
+            let allowed_tools_str: Option<String> = row.get(9).ok();
+            let capabilities = capabilities_str
+                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok());
+            let allowed_tools = allowed_tools_str
+                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok());
             Ok(Skill {
                 id: row.get(0)?,
                 title: row.get(1)?,
@@ -39,6 +46,9 @@ pub fn get_skills(state: State<AppState>) -> Result<Vec<Skill>, String> {
                 file_path: row.get(4)?,
                 category: row.get(5)?,
                 sort_order: row.get(6)?,
+                soul: row.get(7).ok(),
+                capabilities,
+                allowed_tools,
             })
         })
         .map_err(|e| {
@@ -51,6 +61,9 @@ pub fn get_skills(state: State<AppState>) -> Result<Vec<Skill>, String> {
 }
 
 /// 新增或更新 skill（按 id 主键冲突时更新标题/摘要/标签/file_path），更新时间刷新。
+///
+/// U3：若 `file_path` 非空，自动调用 `parse_skill_extended_fields` 从 SKILL.md frontmatter
+/// 提取 `soul` / `capabilities` / `allowed_tools` 并写入 DB（无需前端显式传入）。
 #[tauri::command]
 pub fn upsert_skill(
     state: State<AppState>,
@@ -62,6 +75,19 @@ pub fn upsert_skill(
 ) -> Result<(), String> {
     let start = std::time::Instant::now();
     log::info!("[skills] upsert_skill: start id={} title={}", id, title);
+    // U3：从 frontmatter 自动解析扩展字段（file_path 为空时返回三个 None）
+    let (soul, capabilities, allowed_tools) = if file_path.is_empty() {
+        (None, None, None)
+    } else {
+        parse_skill_extended_fields(&file_path)
+    };
+    let capabilities_json = capabilities
+        .as_ref()
+        .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "[]".to_string()));
+    let allowed_tools_json = allowed_tools
+        .as_ref()
+        .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "[]".to_string()));
+    let now = now_str();
     let db = state.db.lock().map_err(|e| {
         log::error!(
             "[skills] upsert_skill lock failed: duration_ms={} id={} error={}",
@@ -71,7 +97,12 @@ pub fn upsert_skill(
         );
         e.to_string()
     })?;
-    db.execute("INSERT INTO skills (id, title, excerpt, tags, file_path, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(id) DO UPDATE SET title=?2, excerpt=?3, tags=?4, updated_at=?6", rusqlite::params![id, title, excerpt, tags, file_path, now_str()]).map_err(|e| {
+    db.execute(
+        "INSERT INTO skills (id, title, excerpt, tags, file_path, soul, capabilities, allowed_tools, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+         ON CONFLICT(id) DO UPDATE SET title=?2, excerpt=?3, tags=?4, file_path=?5, soul=?6, capabilities=?7, allowed_tools=?8, updated_at=?9",
+        rusqlite::params![id, title, excerpt, tags, file_path, soul, capabilities_json, allowed_tools_json, now],
+    ).map_err(|e| {
         log::error!(
             "[skills] upsert_skill db failed: duration_ms={} id={} error={}",
             start.elapsed().as_millis(),
@@ -83,10 +114,13 @@ pub fn upsert_skill(
     // 增量更新知识库索引：title 为标题，excerpt 为正文
     upsert_kb_entry(&db, "skill", &id, &title, &excerpt, None);
     log::info!(
-        "[skills] upsert_skill: done duration_ms={} id={} title={}",
+        "[skills] upsert_skill: done duration_ms={} id={} title={} soul={} caps={} tools={}",
         start.elapsed().as_millis(),
         id,
-        title
+        title,
+        soul.is_some(),
+        capabilities.is_some(),
+        allowed_tools.is_some()
     );
     Ok(())
 }
@@ -152,12 +186,22 @@ pub fn debug_skills_state(state: State<AppState>) -> Result<String, String> {
     let uncategorized_count: i64 = db
         .query_row("SELECT COUNT(*) FROM skills WHERE category='_uncategorized' OR category IS NULL OR category=''", [], |r| r.get(0))
         .unwrap_or(-1);
+    // U3：DeepTutor 扩展字段统计
+    let soul_count: i64 = db
+        .query_row("SELECT COUNT(*) FROM skills WHERE soul IS NOT NULL AND soul != ''", [], |r| r.get(0))
+        .unwrap_or(-1);
+    let capabilities_count: i64 = db
+        .query_row("SELECT COUNT(*) FROM skills WHERE capabilities IS NOT NULL AND capabilities != ''", [], |r| r.get(0))
+        .unwrap_or(-1);
+    let allowed_tools_count: i64 = db
+        .query_row("SELECT COUNT(*) FROM skills WHERE allowed_tools IS NOT NULL AND allowed_tools != ''", [], |r| r.get(0))
+        .unwrap_or(-1);
     let skills_root = crate::db::get_setting_sync(&db, "skills_root").unwrap_or_default();
     let workspace_root = crate::db::get_setting_sync(&db, "workspace_root").unwrap_or_default();
 
     // 取前 3 个 skill 标题作为样本
     let mut stmt = db
-        .prepare("SELECT id, title, excerpt, tags, category FROM skills LIMIT 3")
+        .prepare("SELECT id, title, excerpt, tags, category, soul, capabilities, allowed_tools FROM skills LIMIT 3")
         .map_err(|e| {
             log::error!("[skills] debug_skills_state prepare failed: error={}", e);
             e.to_string()
@@ -169,9 +213,15 @@ pub fn debug_skills_state(state: State<AppState>) -> Result<String, String> {
             let excerpt: String = r.get(2).unwrap_or_default();
             let tags: String = r.get(3).unwrap_or_default();
             let cat: String = r.get(4).unwrap_or_default();
+            let soul: Option<String> = r.get(5).ok();
+            let caps: Option<String> = r.get(6).ok();
+            let tools: Option<String> = r.get(7).ok();
             Ok(format!(
-                "  - id={}\n    title='{}'\n    excerpt='{}'\n    tags={}\n    category='{}'",
-                id, title, excerpt, tags, cat
+                "  - id={}\n    title='{}'\n    excerpt='{}'\n    tags={}\n    category='{}'\n    soul='{}'\n    capabilities={}\n    allowed_tools={}",
+                id, title, excerpt, tags, cat,
+                soul.unwrap_or_default(),
+                caps.unwrap_or_default(),
+                tools.unwrap_or_default(),
             ))
         })
         .map_err(|e| {
@@ -186,12 +236,18 @@ pub fn debug_skills_state(state: State<AppState>) -> Result<String, String> {
          - skills 表记录数: {}\n\
          - skill_categories 表记录数: {}\n\
          - 未分类 skill 数: {}\n\
+         - 含 soul 字段: {}\n\
+         - 含 capabilities 字段: {}\n\
+         - 含 allowed_tools 字段: {}\n\
          - workspace_root: '{}'\n\
          - skills_root: '{}'\n\
          前3条样本:\n{}",
         skill_count,
         cat_count,
         uncategorized_count,
+        soul_count,
+        capabilities_count,
+        allowed_tools_count,
         workspace_root,
         skills_root,
         if samples.is_empty() {
@@ -713,12 +769,20 @@ pub fn scan_skills_directory(
             .trim_matches(std::path::MAIN_SEPARATOR)
             .replace(std::path::MAIN_SEPARATOR, "_");
         let now = now_str();
+        // U3：从 frontmatter 自动解析扩展字段（DeepTutor SKILL.md 规范）
+        let (soul, capabilities, allowed_tools) = parse_skill_extended_fields(&entry.path);
+        let capabilities_json = capabilities
+            .as_ref()
+            .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "[]".to_string()));
+        let allowed_tools_json = allowed_tools
+            .as_ref()
+            .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "[]".to_string()));
         // 仅在首次插入时设置 category（已存在的 skill 保留用户手动调整的分类）
         db.execute(
-            "INSERT INTO skills (id, title, excerpt, tags, file_path, category, sort_order, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7) \
-             ON CONFLICT(id) DO UPDATE SET title=?2, excerpt=?3, tags=?4, updated_at=?7",
-            rusqlite::params![id, title, excerpt, tags, entry.path, category_id, now],
+            "INSERT INTO skills (id, title, excerpt, tags, file_path, category, sort_order, soul, capabilities, allowed_tools, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10) \
+             ON CONFLICT(id) DO UPDATE SET title=?2, excerpt=?3, tags=?4, soul=?7, capabilities=?8, allowed_tools=?9, updated_at=?10",
+            rusqlite::params![id, title, excerpt, tags, entry.path, category_id, soul, capabilities_json, allowed_tools_json, now],
         )
         .map_err(|e| {
             log::error!("[skills] scan_skills_directory upsert skill failed: duration_ms={} id={} error={}", start.elapsed().as_millis(), id, e);
@@ -743,6 +807,9 @@ pub fn scan_skills_directory(
             file_path: entry.path.clone(),
             category: current_category,
             sort_order: 0,
+            soul,
+            capabilities,
+            allowed_tools,
         });
     }
     log::info!(
@@ -886,6 +953,80 @@ pub async fn translate_skill_excerpts(
 }
 
 // ═══════ Internal helpers ═══════
+
+/// U3：从 SKILL.md frontmatter 解析 DeepTutor 扩展字段。
+///
+/// 读取 `file_path` 指向的 SKILL.md 文件，提取 frontmatter 中的
+/// `soul`（字符串）/ `capabilities`（数组）/ `allowed_tools`（数组）三字段。
+///
+/// 兼容两种 YAML 数组写法（`parse_frontmatter_internal` 本身不解析数组）：
+/// 1. inline 数组：`capabilities: [chat, research]`
+/// 2. JSON 字符串：`capabilities: ["chat","research"]`（serde_json 解析）
+///
+/// 文件不存在、无 frontmatter、或字段缺失时返回 (None, None, None)。
+fn parse_skill_extended_fields(
+    file_path: &str,
+) -> (Option<String>, Option<Vec<String>>, Option<Vec<String>>) {
+    let content = match std::fs::read_to_string(file_path) {
+        Ok(c) => c,
+        Err(_) => return (None, None, None),
+    };
+    let (fm_json, _body) = crate::fs::parse_frontmatter_internal(&content);
+    let fm: serde_json::Value = serde_json::from_str(&fm_json).unwrap_or(serde_json::Value::Null);
+    let soul = fm.get("soul").and_then(extract_frontmatter_string);
+    let capabilities = fm.get("capabilities").and_then(extract_frontmatter_string_array);
+    let allowed_tools = fm.get("allowed_tools").and_then(extract_frontmatter_string_array);
+    (soul, capabilities, allowed_tools)
+}
+
+/// U3：从 frontmatter JSON Value 提取非空字符串。
+fn extract_frontmatter_string(value: &serde_json::Value) -> Option<String> {
+    let s = value.as_str()?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// U3：从 frontmatter JSON Value 提取字符串数组。
+///
+/// 兼容三种写法：
+/// 1. JSON 数组：`["chat", "research"]`（serde_json 解析后即为 array）
+/// 2. inline 数组字符串：`[chat, research]`（`parse_yaml_scalar` 会当字符串存储）
+/// 3. 单字符串：`chat`（视为单元素数组）
+fn extract_frontmatter_string_array(value: &serde_json::Value) -> Option<Vec<String>> {
+    if let Some(arr) = value.as_array() {
+        let v: Vec<String> = arr
+            .iter()
+            .filter_map(|x| x.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        return if v.is_empty() { None } else { Some(v) };
+    }
+    let s = value.as_str()?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // inline 数组：[a, b, c]
+    if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        let inner = trimmed[1..trimmed.len() - 1].trim();
+        if inner.is_empty() {
+            return None;
+        }
+        let v: Vec<String> = inner
+            .split(',')
+            .map(|x| x.trim().trim_matches('"').trim_matches('\'').to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+        return if v.is_empty() { None } else { Some(v) };
+    }
+    // 单字符串 → 单元素数组
+    Some(vec![trimmed.to_string()])
+}
 
 /// 判断文本是否主要为中文（含中日韩统一表意文字）。
 fn is_mostly_chinese(s: &str) -> bool {
@@ -1459,4 +1600,190 @@ fn parse_sop_markdown(raw: &str, skill_title: &str) -> (String, String) {
 
     let content = content_lines.join("\n").trim().to_string();
     (title, content)
+}
+
+// ═══════ Tests ═══════
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// 构造临时 SKILL.md 文件并写入指定 frontmatter 内容。
+    /// 返回文件路径，测试结束后由调用方负责清理。
+    fn write_temp_skill(content: &str) -> tempfile::NamedTempFile {
+        let mut f = tempfile::NamedTempFile::new().expect("create temp file");
+        f.write_all(content.as_bytes()).expect("write temp file");
+        f
+    }
+
+    /// U3：parse_skill_extended_fields 从完整 frontmatter 提取 3 个字段
+    #[test]
+    fn test_parse_skill_extended_fields_full() {
+        let content = "---\n\
+            title: Research Assistant\n\
+            soul: 你是一位严谨的研究助手\n\
+            capabilities: [chat, research]\n\
+            allowed_tools: [search_kb_notes, read_file]\n\
+            ---\n\
+            # Research Assistant\n\n正文内容";
+        let f = write_temp_skill(content);
+        let (soul, caps, tools) = parse_skill_extended_fields(f.path().to_str().unwrap());
+        assert_eq!(soul.as_deref(), Some("你是一位严谨的研究助手"));
+        assert_eq!(
+            caps,
+            Some(vec!["chat".to_string(), "research".to_string()])
+        );
+        assert_eq!(
+            tools,
+            Some(vec![
+                "search_kb_notes".to_string(),
+                "read_file".to_string()
+            ])
+        );
+    }
+
+    /// U3：缺少新字段时返回 (None, None, None)
+    #[test]
+    fn test_parse_skill_extended_fields_missing_returns_none() {
+        let content = "---\n\
+            title: Plain Skill\n\
+            description: A plain skill without U3 fields\n\
+            ---\n\
+            正文";
+        let f = write_temp_skill(content);
+        let (soul, caps, tools) = parse_skill_extended_fields(f.path().to_str().unwrap());
+        assert!(soul.is_none());
+        assert!(caps.is_none());
+        assert!(tools.is_none());
+    }
+
+    /// U3：无 frontmatter 时返回 (None, None, None)
+    #[test]
+    fn test_parse_skill_extended_fields_no_frontmatter() {
+        let content = "# Plain Markdown\n\n无 frontmatter";
+        let f = write_temp_skill(content);
+        let (soul, caps, tools) = parse_skill_extended_fields(f.path().to_str().unwrap());
+        assert!(soul.is_none());
+        assert!(caps.is_none());
+        assert!(tools.is_none());
+    }
+
+    /// U3：文件不存在时返回 (None, None, None)
+    #[test]
+    fn test_parse_skill_extended_fields_file_not_found() {
+        let (soul, caps, tools) = parse_skill_extended_fields("/nonexistent/path/SKILL.md");
+        assert!(soul.is_none());
+        assert!(caps.is_none());
+        assert!(tools.is_none());
+    }
+
+    /// U3：soul 字段为空字符串时返回 None
+    #[test]
+    fn test_parse_skill_extended_fields_empty_soul() {
+        let content = "---\nsoul: \"\"\ncapabilities: [chat]\n---\n正文";
+        let f = write_temp_skill(content);
+        let (soul, caps, _tools) = parse_skill_extended_fields(f.path().to_str().unwrap());
+        assert!(soul.is_none());
+        assert_eq!(caps, Some(vec!["chat".to_string()]));
+    }
+
+    /// U3：extract_frontmatter_string_array 支持 inline 数组 `[a, b]`
+    #[test]
+    fn test_extract_array_inline_format() {
+        let v = serde_json::Value::String("[chat, research, destructive]".into());
+        let arr = extract_frontmatter_string_array(&v).expect("non-none");
+        assert_eq!(arr, vec!["chat", "research", "destructive"]);
+    }
+
+    /// U3：extract_frontmatter_string_array 支持带引号的 inline 数组 `["a", "b"]`
+    #[test]
+    fn test_extract_array_inline_quoted() {
+        let v = serde_json::Value::String(r#"["chat","research"]"#.into());
+        let arr = extract_frontmatter_string_array(&v).expect("non-none");
+        assert_eq!(arr, vec!["chat", "research"]);
+    }
+
+    /// U3：extract_frontmatter_string_array 支持原生 JSON 数组
+    #[test]
+    fn test_extract_array_json_native() {
+        let v = serde_json::json!(["chat", "research"]);
+        let arr = extract_frontmatter_string_array(&v).expect("non-none");
+        assert_eq!(arr, vec!["chat", "research"]);
+    }
+
+    /// U3：extract_frontmatter_string_array 单字符串视为单元素数组
+    #[test]
+    fn test_extract_array_single_string() {
+        let v = serde_json::Value::String("chat".into());
+        let arr = extract_frontmatter_string_array(&v).expect("non-none");
+        assert_eq!(arr, vec!["chat"]);
+    }
+
+    /// U3：extract_frontmatter_string_array 空数组返回 None
+    #[test]
+    fn test_extract_array_empty_returns_none() {
+        let v = serde_json::Value::String("[]".into());
+        assert!(extract_frontmatter_string_array(&v).is_none());
+        let v2 = serde_json::Value::String("".into());
+        assert!(extract_frontmatter_string_array(&v2).is_none());
+        let v3 = serde_json::Value::Array(vec![]);
+        assert!(extract_frontmatter_string_array(&v3).is_none());
+    }
+
+    /// U3：extract_frontmatter_string 空字符串返回 None
+    #[test]
+    fn test_extract_string_empty_returns_none() {
+        assert!(extract_frontmatter_string(&serde_json::Value::String("".into())).is_none());
+        assert!(extract_frontmatter_string(&serde_json::Value::String("   ".into())).is_none());
+        assert!(extract_frontmatter_string(&serde_json::Value::Null).is_none());
+    }
+
+    /// U3：向后兼容 — 旧 Skill 结构反序列化（无 soul/capabilities/allowed_tools）
+    #[test]
+    fn test_skill_struct_backward_compatible() {
+        let json = r#"{
+            "id": "test-1",
+            "title": "Test Skill",
+            "excerpt": "An excerpt",
+            "tags": "[]",
+            "file_path": "/tmp/test.md",
+            "category": "_uncategorized",
+            "sort_order": 0
+        }"#;
+        let skill: Skill = serde_json::from_str(json).expect("deserialize");
+        assert_eq!(skill.id, "test-1");
+        assert!(skill.soul.is_none());
+        assert!(skill.capabilities.is_none());
+        assert!(skill.allowed_tools.is_none());
+    }
+
+    /// U3：Skill 结构正向序列化/反序列化（含 3 个新字段）
+    #[test]
+    fn test_skill_struct_roundtrip_with_extended_fields() {
+        let skill = Skill {
+            id: "test-2".into(),
+            title: "DeepTutor Skill".into(),
+            excerpt: "Has extended fields".into(),
+            tags: "[]".into(),
+            file_path: "/tmp/deep.md".into(),
+            category: "research".into(),
+            sort_order: 1,
+            soul: Some("你是研究助手".into()),
+            capabilities: Some(vec!["chat".into(), "research".into()]),
+            allowed_tools: Some(vec!["search_kb_notes".into()]),
+        };
+        let json = serde_json::to_string(&skill).expect("serialize");
+        let parsed: Skill = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed.id, "test-2");
+        assert_eq!(parsed.soul.as_deref(), Some("你是研究助手"));
+        assert_eq!(
+            parsed.capabilities,
+            Some(vec!["chat".to_string(), "research".to_string()])
+        );
+        assert_eq!(
+            parsed.allowed_tools,
+            Some(vec!["search_kb_notes".to_string()])
+        );
+    }
 }
