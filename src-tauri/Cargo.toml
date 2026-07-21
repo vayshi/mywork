@@ -41,3 +41,11 @@ rllm = "1.1"
 
 [dev-dependencies]
 tempfile = "3"
+
+# T6 打包：分发版瘦身（去除调试符号 + 链接期优化）。
+# 仅影响 release 产物体积/性能，不改变编译成败。
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+codegen-units = 1
