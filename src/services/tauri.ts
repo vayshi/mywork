@@ -51,6 +51,10 @@ import type {
   KnowledgeSearchResult,
   KnowledgeRebuildReport,
   KnowledgeNoteListItem,
+  CostSummary,
+  ToolCallStat,
+  ModelPricing,
+  CostPeriod,
 } from '@/types';
 
 /**
@@ -803,3 +807,21 @@ export async function listKnowledgeNotes(): Promise<KnowledgeNoteListItem[]> {
 /** 保存 Dream 配置到 settings 表（enabled + interval_hours）。 */
 export const setDreamConfig = (config: DreamConfig) =>
   safeInvoke<void>('set_dream_config', { config });
+
+// ── 成本与调用（U5）──
+
+/** 查询累计成本汇总（按 period 过滤，按模型分组）。 */
+export const getCostSummary = (period: CostPeriod) =>
+  safeInvoke<CostSummary>('get_cost_summary', { period });
+
+/** 查询工具调用统计（按 period 过滤，按 tool_name 分组）。 */
+export const getToolCallStats = (period: CostPeriod) =>
+  safeInvoke<ToolCallStat[]>('get_tool_call_stats', { period });
+
+/** 读取模型单价表（首次访问自动初始化默认值并持久化）。 */
+export const getModelPricingConfig = () =>
+  safeInvoke<Record<string, ModelPricing>>('get_model_pricing_config');
+
+/** 保存模型单价表到 settings 表。 */
+export const setModelPricingConfig = (config: Record<string, ModelPricing>) =>
+  safeInvoke<void>('set_model_pricing_config', { config });

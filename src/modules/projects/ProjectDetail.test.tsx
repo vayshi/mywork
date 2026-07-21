@@ -47,6 +47,15 @@ vi.mock('@/services/tauri', () => ({
   getTaskActivity: (...args: unknown[]) => mockGetTaskActivity(...args),
 }));
 
+vi.mock('@/utils/logger', () => ({
+  logger: {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  },
+}));
+
 function renderDetail(projectId = 'p1') {
   return render(
     <NotifyProvider>

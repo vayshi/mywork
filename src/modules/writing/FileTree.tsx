@@ -15,6 +15,8 @@ interface FileTreeProps {
   activeFile: string | null;
   onFileSelect: (path: string, name: string) => void;
   onRefresh: () => void;
+  /** 头部操作区扩展（如复盘的「生成今日模板」按钮），渲染在刷新/新建之前 */
+  headerActions?: React.ReactNode;
 }
 
 interface ContextMenuState {
@@ -24,7 +26,7 @@ interface ContextMenuState {
   name: string;
 }
 
-export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onRefresh }: FileTreeProps) {
+export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onRefresh, headerActions }: FileTreeProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [newItemParent, setNewItemParent] = useState<string | null>(null);
   const [newItemName, setNewItemName] = useState('');
@@ -146,6 +148,7 @@ export default function FileTree({ tree, rootPath, activeFile, onFileSelect, onR
       <div className="file-tree-header">
         <span className="file-tree-title">文件浏览器</span>
         <div className="file-tree-actions">
+          {headerActions}
           <button className="btn-icon-sm" onClick={onRefresh} title="刷新">🔄</button>
           <button className="btn-icon-sm" onClick={() => setNewItemParent(rootPath)} title="新建">+</button>
         </div>

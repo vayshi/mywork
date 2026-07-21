@@ -8,9 +8,18 @@ import { logger } from '../../utils/logger';
 interface EditorPaneProps {
   filePath: string | null;
   fileName: string;
+  /** 无选中文件时的空状态标题，复盘场景可覆盖为「每日复盘」 */
+  emptyTitle?: string;
+  /** 无选中文件时的空状态提示文案 */
+  emptyHint?: string;
 }
 
-export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
+export default function EditorPane({
+  filePath,
+  fileName,
+  emptyTitle = '写作室',
+  emptyHint = '从左侧文件树选择一个文件开始编辑',
+}: EditorPaneProps) {
   const [isDirty, setIsDirty] = useState(false);
   const [wordCount, setWordCount] = useState(0);
   const [showPreview, setShowPreview] = useState(false);
@@ -223,8 +232,8 @@ export default function EditorPane({ filePath, fileName }: EditorPaneProps) {
     return (
       <div className="editor-pane">
         <div className="editor-welcome">
-          <h3>写作室</h3>
-          <p>从左侧文件树选择一个文件开始编辑</p>
+          <h3>{emptyTitle}</h3>
+          <p>{emptyHint}</p>
         </div>
       </div>
     );

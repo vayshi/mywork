@@ -83,6 +83,12 @@ export interface Skill {
   file_path: string;
   category: string;
   sort_order: number;
+  /** U3：DeepTutor SKILL.md `soul` 字段 — 切换该 skill 时注入 system prompt。 */
+  soul?: string | null;
+  /** U3：DeepTutor SKILL.md `capabilities` 字段 — capability 白名单。 */
+  capabilities?: string[] | null;
+  /** U3：DeepTutor SKILL.md `allowed_tools` 字段 — 工具名白名单。 */
+  allowed_tools?: string[] | null;
 }
 
 export interface SkillCategory {
@@ -584,3 +590,58 @@ export interface DreamStatus {
   /** 上次 Dream 处理的消息数（null 表示从未运行）。 */
   last_run_message_count: number | null;
 }
+
+// ── 成本与调用（U5）──
+
+/** 模型单价（每 1M token 的 USD 价格）。 */
+export interface ModelPricing {
+  /** 输入 token 单价（USD / 1M tokens）。 */
+  in_per_m: number;
+  /** 输出 token 单价（USD / 1M tokens）。 */
+  out_per_m: number;
+}
+
+/** 单个模型的成本聚合行（"成本与调用"面板表格用）。 */
+export interface ModelBreakdown {
+  /** 模型名（来自 RllmProviderConfig.model）。 */
+  model: string;
+  /** 输入 token 累计。 */
+  tokens_in: number;
+  /** 输出 token 累计。 */
+  tokens_out: number;
+  /** 该模型的 LLM 调用次数（DISTINCT llm_call_id）。 */
+  call_count: number;
+  /** 估算 USD 成本。 */
+  cost_usd: number;
+}
+
+/** 成本汇总（面板顶部大数字 + by_model 表格数据源）。 */
+export interface CostSummary {
+  /** 总输入 token。 */
+  tokens_in: number;
+  /** 总输出 token。 */
+  tokens_out: number;
+  /** 估算总 USD 成本。 */
+  estimated_cost_usd: number;
+  /** LLM 调用总次数（DISTINCT llm_call_id）。 */
+  call_count: number;
+  /** 按模型分组的明细。 */
+  by_model: ModelBreakdown[];
+}
+
+/** 单个工具的调用统计行。 */
+export interface ToolCallStat {
+  /** 工具名（如 search_kb / list_projects / (text_response)）。 */
+  tool_name: string;
+  /** capability 占位（当前实现返回空字符串，前端展示为 "-"）。 */
+  capability: string;
+  /** 成功调用次数。 */
+  success_count: number;
+  /** 失败调用次数。 */
+  failure_count: number;
+  /** 平均执行耗时（毫秒）。 */
+  avg_duration_ms: number;
+}
+
+/** 成本与调用面板的 period 取值（今日/本周/本月/全部）。 */
+export type CostPeriod = 'today' | 'week' | 'month' | 'all';

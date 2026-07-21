@@ -57,7 +57,6 @@
 }
 
 .sidebar-nav {
-  flex: 1;
   overflow-y: auto;
   padding: 8px 10px;
 }
@@ -129,7 +128,8 @@
   background: linear-gradient(180deg, var(--bg) 0%, color-mix(in oklch, var(--bg) 80%, var(--accent-soft)) 100%);
   display: flex;
   flex-direction: column;
-  height: 200px;
+  flex: 1;
+  min-height: 200px;
   position: relative;
 }
 
@@ -426,6 +426,19 @@
 }
 .module-panel.hidden {
   display: none;
+}
+
+/* ── 通用弹窗遮罩（跨模块 .edit-overlay 共用）── */
+.edit-overlay {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in oklch, var(--fg) 30%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
 }
 
 /* ── Placeholder for unimplemented modules ────────────── */

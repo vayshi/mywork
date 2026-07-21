@@ -382,6 +382,20 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
   const allTags = Array.from(new Set(allSubs.flatMap((s) => parseTags(s.tags)))).sort((a, b) => a.localeCompare(b));
   const allAssignees = Array.from(new Set(allSubs.map((s) => s.assignee).filter((a): a is string => !!a && a.trim() !== ''))).sort((a, b) => a.localeCompare(b));
   const activeFilterCount = selectedTags.length + statusFilter.length + priorityFilter.length + assigneeFilter.length + (keyword.trim() ? 1 : 0);
+  const kw = keyword.trim().toLowerCase();
+
+  /** 判断某子任务是否通过当前筛选条件（关键词 / 标签 / 状态 / 优先级 / 负责人）。 */
+  function subMatchesFilters(sub: TaskSub): boolean {
+    if (statusFilter.length && !statusFilter.includes(sub.status)) return false;
+    if (priorityFilter.length && !priorityFilter.includes(sub.priority)) return false;
+    if (assigneeFilter.length && !assigneeFilter.includes(sub.assignee)) return false;
+    if (selectedTags.length && !parseTags(sub.tags).some((t) => selectedTags.includes(t))) return false;
+    if (kw) {
+      const hay = `${sub.title} ${sub.assignee} ${parseTags(sub.tags).join(' ')}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  }
 
   return (
     <div className="view-section active">
@@ -536,7 +550,9 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
               </div>
             ) : (
               phases.map((phase) => {
-                const isExpanded = expandedPhases.has(phase.id) || !!keyword.trim();
+                const isFiltered = activeFilterCount > 0;
+                const phaseHasMatch = phase.mains.some((m) => m.subs.some(subMatchesFilters));
+                const isExpanded = expandedPhases.has(phase.id) || (isFiltered && phaseHasMatch);
                 const stats = getPhaseStats(phase);
                 const phasePct = stats.total === 0 ? 0 : (stats.completed / stats.total) * 100;
                 return (
@@ -685,7 +701,6 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
                                 {/* Sub Tasks */}
                                 <div className="task-sub-list">
                                   {(() => {
-                                    const kw = keyword.trim().toLowerCase();
                                     const visibleSubs = main.subs
                                       .filter((sub) => {
                                         if (statusFilter.length && !statusFilter.includes(sub.status)) return false;

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import {
   listLearnings, createLearning, updateLearning, deleteLearning,
   listDecisions, createDecision, updateDecision, deleteDecision,
@@ -7,6 +7,7 @@ import {
 import type { Learning, Decision, StrategyDoc } from '@/types';
 import { useNotify } from '@/hooks/useNotify';
 import { useConfirm } from '@/hooks/useConfirm';
+import { useDebounceSave, type SaveState } from '@/hooks/useDebounceSave';
 import KnowledgeView from './KnowledgeView';
 import { logger } from '../../utils/logger';
 import './memory.css';
@@ -20,8 +21,8 @@ interface LearningDraft { title: string; content: string; tags: string; }
 interface DecisionDraft { title: string; rationale: string; alternatives: string; status: string; }
 interface StrategyDraft { title: string; content: string; category: string; }
 
-/** 保存状态指示器。 */
-type SaveState = 'idle' | 'saving' | 'saved';
+/** schedule 调用参数：携带选中项 ID + 草稿，供 useDebounceSave 闭包捕获。 */
+interface SavePayload<D> { id: string; draft: D; }
 
 /** tab 元数据：标题、空状态文案、新增按钮文案。 */
 const TAB_META: Record<TabId, { label: string; empty: string; create: string }> = {
@@ -30,8 +31,6 @@ const TAB_META: Record<TabId, { label: string; empty: string; create: string }> 
   strategy_docs: { label: '战略文档', empty: '还没有战略文档，点击「+ 新建」开始记录', create: '+ 新建文档' },
   knowledge: { label: '知识库', empty: '', create: '' },
 };
-
-const DEBOUNCE_MS = 1500;
 
 /**
  * 将 JSON 数组字符串转换为可读文本（按指定分隔符拼接）。
@@ -88,16 +87,23 @@ export default function MemoryModule() {
   const [decisionDraft, setDecisionDraft] = useState<DecisionDraft | null>(null);
   const [strategyDraft, setStrategyDraft] = useState<StrategyDraft | null>(null);
 
-  // 自动保存状态（按 tab 隔离，避免跨 tab 串扰）
-  const [saveStates, setSaveStates] = useState<Record<TabId, SaveState>>({
-    learnings: 'idle', decisions: 'idle', strategy_docs: 'idle', knowledge: 'idle',
+  // Debounce 自动保存（各 tab 独立实例，状态隔离）
+  const learningSave = useDebounceSave<SavePayload<LearningDraft>>(async ({ id, draft }) => {
+    await updateLearning(id, draft.title, draft.content, undefined, textToJsonArray(draft.tags, ', '));
+    setLearnings((prev) => prev.map((x) => x.id === id ? { ...x, title: draft.title, content: draft.content, tags: textToJsonArray(draft.tags, ', ') } : x));
   });
-  // debounce 定时器与「已保存」回退定时器，按 tab 隔离
-  const saveTimers = useRef<Record<TabId, ReturnType<typeof setTimeout> | null>>({
-    learnings: null, decisions: null, strategy_docs: null, knowledge: null,
+  const decisionSave = useDebounceSave<SavePayload<DecisionDraft>>(async ({ id, draft }) => {
+    await updateDecision(id, draft.title, draft.rationale, textToJsonArray(draft.alternatives, '\n'), undefined, draft.status);
+    setDecisions((prev) => prev.map((x) => x.id === id ? {
+      ...x, title: draft.title, rationale: draft.rationale,
+      alternatives: textToJsonArray(draft.alternatives, '\n'), status: draft.status,
+    } : x));
   });
-  const savedClearTimers = useRef<Record<TabId, ReturnType<typeof setTimeout> | null>>({
-    learnings: null, decisions: null, strategy_docs: null, knowledge: null,
+  const strategySave = useDebounceSave<SavePayload<StrategyDraft>>(async ({ id, draft }) => {
+    await updateStrategyDoc(id, draft.title, draft.content, draft.category);
+    setStrategyDocs((prev) => prev.map((x) => x.id === id ? {
+      ...x, title: draft.title, content: draft.content, category: draft.category,
+    } : x));
   });
 
   const { notify } = useNotify();
@@ -106,13 +112,6 @@ export default function MemoryModule() {
   /** 初次挂载：并行加载三个分类的列表。 */
   useEffect(() => {
     loadAll();
-    return () => {
-      // 卸载时清理所有定时器，避免内存泄漏与 setState on unmounted
-      (['learnings', 'decisions', 'strategy_docs', 'knowledge'] as TabId[]).forEach((t) => {
-        if (saveTimers.current[t]) clearTimeout(saveTimers.current[t]!);
-        if (savedClearTimers.current[t]) clearTimeout(savedClearTimers.current[t]!);
-      });
-    };
   }, []);
 
   async function loadAll() {
@@ -137,20 +136,7 @@ export default function MemoryModule() {
     setLoading(false);
   }
 
-  /** 设置某 tab 的保存状态。 */
-  const setSave = useCallback((t: TabId, state: SaveState) => {
-    setSaveStates((p) => ({ ...p, [t]: state }));
-  }, []);
-
-  /** 清理指定 tab 的 debounce 定时器。 */
-  const clearSaveTimer = useCallback((t: TabId) => {
-    if (saveTimers.current[t]) {
-      clearTimeout(saveTimers.current[t]!);
-      saveTimers.current[t] = null;
-    }
-  }, []);
-
-  // ── 选中项 → 草稿同步：选中变化时从列表项加载草稿 ──
+  // ── 选中项 -> 草稿同步：选中变化时从列表项加载草稿 ──
   useEffect(() => {
     const id = selectedIds.learnings;
     const item = learnings.find((x) => x.id === id);
@@ -159,8 +145,8 @@ export default function MemoryModule() {
       content: item.content,
       tags: jsonArrayToText(item.tags, ', '),
     } : null);
-    clearSaveTimer('learnings');
-  }, [selectedIds.learnings, learnings, clearSaveTimer]);
+    learningSave.cancel();
+  }, [selectedIds.learnings, learnings, learningSave]);
 
   useEffect(() => {
     const id = selectedIds.decisions;
@@ -171,8 +157,8 @@ export default function MemoryModule() {
       alternatives: jsonArrayToText(item.alternatives, '\n'),
       status: item.status || 'active',
     } : null);
-    clearSaveTimer('decisions');
-  }, [selectedIds.decisions, decisions, clearSaveTimer]);
+    decisionSave.cancel();
+  }, [selectedIds.decisions, decisions, decisionSave]);
 
   useEffect(() => {
     const id = selectedIds.strategy_docs;
@@ -182,71 +168,8 @@ export default function MemoryModule() {
       content: item.content,
       category: item.category,
     } : null);
-    clearSaveTimer('strategy_docs');
-  }, [selectedIds.strategy_docs, strategyDocs, clearSaveTimer]);
-
-  /** 触发 learnings 草稿变更后的 debounce 自动保存。 */
-  const scheduleLearningSave = useCallback((id: string, draft: LearningDraft) => {
-    setSave('learnings', 'saving');
-    clearSaveTimer('learnings');
-    saveTimers.current.learnings = setTimeout(async () => {
-      try {
-        await updateLearning(id, draft.title, draft.content, undefined, textToJsonArray(draft.tags, ', '));
-        // 同步本地列表项，保证后续刷新一致
-        setLearnings((prev) => prev.map((x) => x.id === id ? { ...x, title: draft.title, content: draft.content, tags: textToJsonArray(draft.tags, ', ') } : x));
-        setSave('learnings', 'saved');
-        if (savedClearTimers.current.learnings) clearTimeout(savedClearTimers.current.learnings);
-        savedClearTimers.current.learnings = setTimeout(() => setSave('learnings', 'idle'), 2500);
-      } catch (e) {
-        logger.error('[memory] learningSave failed:', e);
-        notify(`保存失败: ${e}`);
-        setSave('learnings', 'idle');
-      }
-    }, DEBOUNCE_MS);
-  }, [clearSaveTimer, notify, setSave]);
-
-  /** 触发 decisions 草稿变更后的 debounce 自动保存。 */
-  const scheduleDecisionSave = useCallback((id: string, draft: DecisionDraft) => {
-    setSave('decisions', 'saving');
-    clearSaveTimer('decisions');
-    saveTimers.current.decisions = setTimeout(async () => {
-      try {
-        await updateDecision(id, draft.title, draft.rationale, textToJsonArray(draft.alternatives, '\n'), undefined, draft.status);
-        setDecisions((prev) => prev.map((x) => x.id === id ? {
-          ...x, title: draft.title, rationale: draft.rationale,
-          alternatives: textToJsonArray(draft.alternatives, '\n'), status: draft.status,
-        } : x));
-        setSave('decisions', 'saved');
-        if (savedClearTimers.current.decisions) clearTimeout(savedClearTimers.current.decisions);
-        savedClearTimers.current.decisions = setTimeout(() => setSave('decisions', 'idle'), 2500);
-      } catch (e) {
-        logger.error('[memory] decisionSave failed:', e);
-        notify(`保存失败: ${e}`);
-        setSave('decisions', 'idle');
-      }
-    }, DEBOUNCE_MS);
-  }, [clearSaveTimer, notify, setSave]);
-
-  /** 触发 strategy_docs 草稿变更后的 debounce 自动保存。 */
-  const scheduleStrategySave = useCallback((id: string, draft: StrategyDraft) => {
-    setSave('strategy_docs', 'saving');
-    clearSaveTimer('strategy_docs');
-    saveTimers.current.strategy_docs = setTimeout(async () => {
-      try {
-        await updateStrategyDoc(id, draft.title, draft.content, draft.category);
-        setStrategyDocs((prev) => prev.map((x) => x.id === id ? {
-          ...x, title: draft.title, content: draft.content, category: draft.category,
-        } : x));
-        setSave('strategy_docs', 'saved');
-        if (savedClearTimers.current.strategy_docs) clearTimeout(savedClearTimers.current.strategy_docs);
-        savedClearTimers.current.strategy_docs = setTimeout(() => setSave('strategy_docs', 'idle'), 2500);
-      } catch (e) {
-        logger.error('[memory] strategySave failed:', e);
-        notify(`保存失败: ${e}`);
-        setSave('strategy_docs', 'idle');
-      }
-    }, DEBOUNCE_MS);
-  }, [clearSaveTimer, notify, setSave]);
+    strategySave.cancel();
+  }, [selectedIds.strategy_docs, strategyDocs, strategySave]);
 
   // ── 草稿字段变更处理器（更新草稿 + 调度保存）──
   const patchLearning = (patch: Partial<LearningDraft>) => {
@@ -254,7 +177,7 @@ export default function MemoryModule() {
     setLearningDraft((prev) => {
       if (!prev || !id) return prev;
       const next = { ...prev, ...patch };
-      scheduleLearningSave(id, next);
+      learningSave.schedule({ id, draft: next });
       return next;
     });
   };
@@ -263,7 +186,7 @@ export default function MemoryModule() {
     setDecisionDraft((prev) => {
       if (!prev || !id) return prev;
       const next = { ...prev, ...patch };
-      scheduleDecisionSave(id, next);
+      decisionSave.schedule({ id, draft: next });
       return next;
     });
   };
@@ -272,7 +195,7 @@ export default function MemoryModule() {
     setStrategyDraft((prev) => {
       if (!prev || !id) return prev;
       const next = { ...prev, ...patch };
-      scheduleStrategySave(id, next);
+      strategySave.schedule({ id, draft: next });
       return next;
     });
   };
@@ -434,7 +357,7 @@ export default function MemoryModule() {
         <div className="memory-detail">
           {tab === 'learnings' && learningDraft && (
             <DetailPanel
-              saveState={saveStates.learnings}
+              saveState={learningSave.saveState}
               onDelete={handleDelete}
             >
               <Field label="标题">
@@ -451,7 +374,7 @@ export default function MemoryModule() {
 
           {tab === 'decisions' && decisionDraft && (
             <DetailPanel
-              saveState={saveStates.decisions}
+              saveState={decisionSave.saveState}
               onDelete={handleDelete}
             >
               <Field label="标题">
@@ -475,7 +398,7 @@ export default function MemoryModule() {
 
           {tab === 'strategy_docs' && strategyDraft && (
             <DetailPanel
-              saveState={saveStates.strategy_docs}
+              saveState={strategySave.saveState}
               onDelete={handleDelete}
             >
               <Field label="标题">
