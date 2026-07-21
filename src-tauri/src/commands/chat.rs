@@ -196,17 +196,10 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
     Ok(())
 }
 
-/// Stream a multi-line text payload to the frontend line by line with a
-/// small inter-line delay so the UI can render progressively.
+/// Stream a multi-line text payload to the frontend. Delegates to the shared
+/// `agent::emit_text` implementation (removes the duplicated helper).
 async fn emit_text(app: &tauri::AppHandle, text: &str) -> Result<(), String> {
-    for line in text.lines() {
-        app.emit("chat-stream", line.to_string()).map_err(|e| {
-            log::error!("[chat] emit_text emit failed: error={}", e);
-            e.to_string()
-        })?;
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    Ok(())
+    crate::agent::emit_text(app, text, "chat").await
 }
 
 /// Ask the AI to break a project description into a JSON plan and persist
@@ -561,14 +554,15 @@ pub fn save_messages(conn: &mut rusqlite::Connection, messages: &[crate::agent::
         }
     };
     // 查询当前最大 seq 作为本次写入的起点
-    let mut next_seq: i64 = tx
+    let base_seq: i64 = tx
         .query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_messages",
             [],
             |r| r.get(0),
         )
         .unwrap_or(1);
-    for msg in messages {
+    for (offset, msg) in messages.iter().enumerate() {
+        let next_seq = base_seq + offset as i64;
         let id = uuid::Uuid::new_v4().to_string();
         let tool_calls_json = if msg.tool_calls.is_empty() {
             "[]".to_string()
@@ -590,7 +584,6 @@ pub fn save_messages(conn: &mut rusqlite::Connection, messages: &[crate::agent::
             }
             return;
         }
-        next_seq += 1;
     }
     if let Err(e) = tx.commit() {
         log::error!("[chat] save_messages commit failed: error={}", e);

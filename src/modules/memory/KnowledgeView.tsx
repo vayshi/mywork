@@ -799,10 +799,12 @@ export default function KnowledgeView() {
   /** 创建缺失的 wiki 页面（默认放到 wiki/concepts/ 目录）。 */
   const createMissingPage = async () => {
     if (!missingPage || !wikiIndex) return;
+    // 先捕获标题，避免后续 setMissingPage(null) 后闭包取到 null
+    const pageTitle = missingPage;
     try {
-      const safeName = missingPage.replace(/[\\/:*?"<>|]/g, '_');
+      const safeName = pageTitle.replace(/[\\/:*?"<>|]/g, '_');
       const filePath = `${wikiIndex.wiki_root}/concepts/${safeName}.md`;
-      const template = `# ${missingPage}
+      const template = `# ${pageTitle}
 
 > **一句话定义**：待补充
 > **相关标签**：#待整理
@@ -825,26 +827,24 @@ export default function KnowledgeView() {
 - [[]]
 `;
       await writeTextFile(filePath, template);
-      notify(`已创建页面：${missingPage}`, 'success');
+      notify(`已创建页面：${pageTitle}`, 'success');
       setMissingPage(null);
       await loadWikiIndex();
-      // 索引刷新后尝试找到并打开新页面
-      setTimeout(async () => {
-        const idx = await wikiGetIndex();
-        const find = (nodes: WikiPageInfo[]): WikiPageInfo | null => {
-          for (const n of nodes) {
-            if (n.is_dir) {
-              const r = find(n.children);
-              if (r) return r;
-            } else if (n.title.toLowerCase() === missingPage.toLowerCase()) {
-              return n;
-            }
+      // 索引刷新后直接查找并打开新页面（无需 setTimeout 竞态）
+      const idx = await wikiGetIndex();
+      const find = (nodes: WikiPageInfo[]): WikiPageInfo | null => {
+        for (const n of nodes) {
+          if (n.is_dir) {
+            const r = find(n.children);
+            if (r) return r;
+          } else if (n.title.toLowerCase() === pageTitle.toLowerCase()) {
+            return n;
           }
-          return null;
-        };
-        const found = find(idx.tree);
-        if (found) loadPageContent(found);
-      }, 100);
+        }
+        return null;
+      };
+      const found = find(idx.tree);
+      if (found) loadPageContent(found);
     } catch (e) {
       notify(`创建失败：${e}`, 'error');
     }

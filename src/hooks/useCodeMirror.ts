@@ -63,6 +63,81 @@ export interface UseCodeMirrorResult {
 }
 
 /**
+ * 内容驱动的 CodeMirror 核心 Hook（与文件加载解耦）。
+ *
+ * 适用于「内容由父组件通过 IPC / 状态注入」的场景（如知识库笔记），
+ * 与按文件路径读盘的 `useCodeMirror` 互为补充。
+ *
+ * 生命周期：
+ * - 挂载时以 `initialContent` 初始化一次编辑器；
+ * - 之后内容变更通过返回的 `setContent` 显式写入（覆盖整篇）；
+ * - 编辑器内每次改动经 `onContentChange` 上报（父组件据此标记 dirty）。
+ */
+export function useCodeMirrorEditor(options: {
+  /** 初始文档内容（仅挂载时使用一次）。 */
+  initialContent?: string;
+  /** 编辑器内容变更回调。 */
+  onContentChange?: (content: string) => void;
+}): UseCodeMirrorResult & { setContent: (content: string) => void } {
+  const { initialContent = '', onContentChange } = options;
+  const editorRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const onContentChangeRef = useRef(onContentChange);
+  onContentChangeRef.current = onContentChange;
+
+  useEffect(() => {
+    if (!editorRef.current) return;
+    if (viewRef.current) {
+      viewRef.current.destroy();
+      viewRef.current = null;
+    }
+
+    const updateListener = EditorView.updateListener.of((update) => {
+      if (update.docChanged) {
+        onContentChangeRef.current?.(update.state.doc.toString());
+      }
+    });
+
+    const state = EditorState.create({
+      doc: initialContent,
+      extensions: [
+        basicSetup,
+        markdown({ base: markdownLanguage }),
+        keymap.of([...defaultKeymap, ...historyKeymap]),
+        editorTheme,
+        updateListener,
+        history(),
+        EditorView.lineWrapping,
+      ],
+    });
+    const view = new EditorView({ state, parent: editorRef.current });
+    viewRef.current = view;
+
+    return () => {
+      view.destroy();
+      if (viewRef.current === view) viewRef.current = null;
+    };
+    // 仅在挂载时初始化一次；initialContent 变化不应重建编辑器
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** 覆盖整篇文档内容（不触发 onContentChange 之外的状态重置由父组件负责）。 */
+  const setContent = useCallback((content: string) => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: content },
+    });
+  }, []);
+
+  const insertMd = useCallback((before: string, after = '') => {
+    insertMarkdown(viewRef.current, before, after);
+  }, []);
+
+  return { editorRef, viewRef, insertMd, setContent };
+}
+
+/**
  * CodeMirror 编辑器 Hook：加载文件、初始化编辑器、提供插入工具。
  * 调用方通过 onContentChange 接收内容变更，自行处理保存逻辑。
  * @param filePath 文件路径（null 时不初始化编辑器）
