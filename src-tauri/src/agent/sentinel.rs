@@ -733,11 +733,42 @@ fn build_report_prompt(findings: &[RiskFinding]) -> String {
 /// - 非阻塞：在 `run_scan_and_emit` 后异步执行，用户先收到规则扫描结果
 /// - 容错：AI 不可用或调用失败 / JSON 解析失败 → 保留空 report，不阻塞前端
 /// - 精准：仅针对 high/medium 生成 brief（low 不消耗 AI）
-/// - 持久化：生成后写入 `sentinel_reports` 并推送 `sentinel-report` 事件
+/// - 持久化：生成后写入 `sentinel_reports`、推送 `sentinel-report` 事件
+/// - 沉淀（T5）：无论是否可用 AI，只要本轮有 findings，就把「风险明细 + AI 研判」
+///   渲染为 Markdown 笔记，通过 knowledge_core 的 upsert 写入知识库滚动笔记
+///   （复用 T1 后端 + T3 的 Tiptap 知识视图，笔记自动出现在知识列表，无需改前端）。
 async fn generate_sentinel_report(app: &AppHandle, findings: Vec<RiskFinding>) {
+    // 沉淀闭包（非致命）：把本次扫描结果写入知识库滚动笔记。
+    // 仅在存在 findings 时触发，空扫描不写笔记。
+    let sediment = |findings: &[RiskFinding], report: &SentinelReport| {
+        if findings.is_empty() {
+            return;
+        }
+        let state = app.state::<AppState>();
+        let body = build_sentinel_note_body(findings, report);
+        if let Err(e) = crate::knowledge_core::upsert_sentinel_note(&state, &body) {
+            log::warn!(
+                "[sentinel] upsert_sentinel_note failed (non-fatal): error={}",
+                e
+            );
+        }
+    };
+
     let provider = match first_available_provider() {
         Some(p) => p,
-        None => return, // 无 AI 时不更新 report
+        None => {
+            // 无 AI 时仍沉淀（含 low 风险在内的原始扫描），report 置空
+            let empty = SentinelReport {
+                summary: String::new(),
+                briefs: Vec::new(),
+            };
+            if let Ok(db) = app.state::<AppState>().db.lock() {
+                persist_report(&db, &empty);
+            }
+            let _ = app.emit("sentinel-report", &empty);
+            sediment(&findings, &empty);
+            return;
+        }
     };
 
     // 无 high/medium 可研判时，仍输出一份空报告，使前端能清掉旧研判
@@ -753,6 +784,7 @@ async fn generate_sentinel_report(app: &AppHandle, findings: Vec<RiskFinding>) {
             persist_report(&db, &empty);
         }
         let _ = app.emit("sentinel-report", &empty);
+        sediment(&findings, &empty);
         return;
     }
 
@@ -781,6 +813,79 @@ async fn generate_sentinel_report(app: &AppHandle, findings: Vec<RiskFinding>) {
         persist_report(&db, &report);
     }
     let _ = app.emit("sentinel-report", &report);
+    sediment(&findings, &report);
+}
+
+/// 将一次哨兵扫描结果（findings + LLM 综合研判）渲染为 Markdown 笔记正文（纯函数，便于单测）。
+///
+/// 顶部 YAML frontmatter 注入 `tags`，便于知识库检索 / Tiptap 视图筛选；
+/// 正文含：整体研判摘要、风险明细表、AI 根因与可执行建议（改期/改派）。
+fn build_sentinel_note_body(findings: &[RiskFinding], report: &SentinelReport) -> String {
+    let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let mut out = String::new();
+
+    // YAML frontmatter
+    out.push_str("---\n");
+    out.push_str("title: 哨兵风险研判\n");
+    out.push_str(&format!("tags: [sentinel, risk, {}]\n", date));
+    out.push_str("---\n\n");
+
+    out.push_str("# 哨兵风险研判（实时）\n\n");
+    out.push_str(&format!("> 生成时间：{} ｜ 风险项：{} 条\n\n", date, findings.len()));
+
+    // 整体研判摘要
+    out.push_str("## 整体研判\n\n");
+    if report.summary.trim().is_empty() {
+        out.push_str("_（本次无 AI 综合研判，或未发现需研判的高/中危风险）_\n\n");
+    } else {
+        out.push_str(&format!("{}\n\n", report.summary.trim()));
+    }
+
+    // 风险明细表
+    out.push_str("## 风险明细\n\n");
+    out.push_str("| 严重度 | 类型 | 项目 | 标题 | 详情 |\n");
+    out.push_str("| --- | --- | --- | --- | --- |\n");
+    for f in findings {
+        let detail = f.detail.replace('\n', " ").replace('|', "/");
+        let title = f.title.replace('\n', " ").replace('|', "/");
+        let project_title = f.project_title.replace('\n', " ").replace('|', "/");
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            f.severity, f.risk_type, project_title, title, detail
+        ));
+    }
+    out.push('\n');
+
+    // AI 根因与可执行建议
+    if !report.briefs.is_empty() {
+        out.push_str("## AI 根因与建议\n\n");
+        for b in &report.briefs {
+            let finding_title = findings
+                .iter()
+                .find(|f| f.id == b.finding_id)
+                .map(|f| f.title.as_str())
+                .unwrap_or("（未知风险项）");
+            out.push_str(&format!("### {}（{}）\n\n", finding_title, b.priority));
+            out.push_str(&format!("- **根因**：{}\n", b.root_cause));
+            if !b.suggestions.is_empty() {
+                out.push_str("- **建议**：\n");
+                for s in &b.suggestions {
+                    let verb = match s.action_type.as_str() {
+                        "reschedule" => "改期",
+                        "reassign" => "改派",
+                        _ => s.action_type.as_str(),
+                    };
+                    out.push_str(&format!(
+                        "  - {}：{}（任务 `{}`，{}：{}）\n",
+                        verb, s.label, s.target_task_id, verb, s.payload
+                    ));
+                }
+            }
+            out.push('\n');
+        }
+    }
+
+    out
 }
 
 /// 从 LLM 原始输出中提取并解析 SentinelReport（纯函数，便于单测）。
@@ -1298,6 +1403,13 @@ mod tests {
             sentinel_dirty: Arc::new(AtomicBool::new(false)),
             sentinel_notify: Arc::new(Notify::new()),
             sentinel_enabled: Arc::new(AtomicBool::new(false)),
+            mcp_manager: Arc::new(std::sync::Mutex::new(
+                crate::agent::mcp::McpServerManager::new(),
+            )),
+            feishu_client: Arc::new(tokio::sync::Mutex::new(
+                crate::adapter::feishu::FeishuClient::new().unwrap(),
+            )),
+            knowledge: crate::db::mock_knowledge(),
         }
     }
 
@@ -1492,5 +1604,153 @@ mod tests {
         let prompt = build_report_prompt(&findings);
         assert!(prompt.contains("严格 JSON"), "prompt 应要求 JSON");
         // 完整端到端需 AppHandle，无法在单测中构造
+    }
+
+    /// 验证 `build_sentinel_note_body` 把 findings + LLM 研判渲染为含标签的 Markdown，
+    /// 且关键中文/结构（标题、摘要、风险表、根因、优先级、改期动作、frontmatter 标签）均在其中。
+    #[test]
+    fn test_build_sentinel_note_body_includes_findings_and_report() {
+        let findings = vec![
+            RiskFinding {
+                id: "fid-overdue".to_string(),
+                project_id: "p1".to_string(),
+                project_title: "测试项目".to_string(),
+                risk_type: "overdue".to_string(),
+                severity: "high".to_string(),
+                title: "任务A已逾期".to_string(),
+                detail: "任务A已超过截止日期".to_string(),
+                task_id: "ts1".to_string(),
+                created_at: "2026-07-15T00:00:00".to_string(),
+            },
+            RiskFinding {
+                id: "fid-conflict".to_string(),
+                project_id: "p1".to_string(),
+                project_title: "测试项目".to_string(),
+                risk_type: "conflict".to_string(),
+                severity: "medium".to_string(),
+                title: "任务B与任务C冲突".to_string(),
+                detail: "资源冲突".to_string(),
+                task_id: "ts2".to_string(),
+                created_at: "2026-07-15T00:00:00".to_string(),
+            },
+        ];
+        let report = SentinelReport {
+            summary: "整体风险偏高，建议优先处理任务A的逾期问题".to_string(),
+            briefs: vec![RiskBrief {
+                finding_id: "fid-overdue".to_string(),
+                root_cause: "排期失误".to_string(),
+                priority: "P0".to_string(),
+                suggestions: vec![RiskSuggestion {
+                    action_type: "reschedule".to_string(),
+                    target_task_id: "ts1".to_string(),
+                    label: "推迟到8月".to_string(),
+                    payload: "2026-08-01".to_string(),
+                }],
+            }],
+        };
+
+        let body = build_sentinel_note_body(&findings, &report);
+        assert!(body.contains("哨兵风险研判"), "应包含标题");
+        assert!(body.contains("整体风险偏高"), "应包含整体研判摘要");
+        assert!(
+            body.contains("| high | overdue |"),
+            "风险明细表应包含 high/overdue 行"
+        );
+        assert!(body.contains("任务A已逾期"), "风险明细表应包含 finding 标题");
+        assert!(body.contains("排期失误"), "应包含根因");
+        assert!(body.contains("P0"), "应包含处理优先级");
+        assert!(body.contains("改期"), "应包含中文改期动作");
+        assert!(
+            body.contains("tags: [sentinel, risk,"),
+            "frontmatter 应包含 sentinel/risk 标签"
+        );
+
+        // frontmatter tags 必须含生成日期（YYYY-MM-DD），用于时间维度筛选 / Tiptap 视图
+        let tags_line = body.lines().find(|l| l.starts_with("tags:")).unwrap();
+        let date_token = tags_line
+            .trim_end_matches(']')
+            .rsplit(',')
+            .next()
+            .unwrap()
+            .trim();
+        assert!(
+            date_token.len() == 10
+                && date_token.as_bytes()[4] == b'-'
+                && date_token.as_bytes()[7] == b'-'
+                && date_token.chars().take(4).all(|c| c.is_ascii_digit()),
+            "frontmatter tags 应包含 YYYY-MM-DD 日期，实际: {}",
+            date_token
+        );
+    }
+
+    /// 验证表格里 `title`/`detail` 中的 `|` 与 `\n` 被转义，避免破坏 Markdown 表格结构。
+    /// （当前实现已对 title/detail 做 replace，本测试验证既有正确行为。）
+    #[test]
+    fn test_build_sentinel_note_body_escapes_title_and_detail() {
+        let findings = vec![RiskFinding {
+            id: "fid-special".to_string(),
+            project_id: "p1".to_string(),
+            project_title: "测试项目".to_string(),
+            risk_type: "overdue".to_string(),
+            severity: "high".to_string(),
+            title: "标题|带竖线\n含换行".to_string(),
+            detail: "详情里有|竖线和\n换行".to_string(),
+            task_id: "ts1".to_string(),
+            created_at: "2026-07-15T00:00:00".to_string(),
+        }];
+        let report = SentinelReport {
+            summary: String::new(),
+            briefs: vec![],
+        };
+        let body = build_sentinel_note_body(&findings, &report);
+
+        // detail: `|` -> `/`，`\n` -> 空格
+        assert!(
+            body.contains("详情里有/竖线和 换行"),
+            "detail 的 | 与 \\n 应被转义: {}",
+            body
+        );
+        // title: `|` -> `/`，`\n` -> 空格
+        assert!(
+            body.contains("标题/带竖线 含换行"),
+            "title 的 | 与 \\n 应被转义: {}",
+            body
+        );
+        // 原始未转义字符不应残留，否则会向表格多注入列
+        assert!(!body.contains("详情里有|竖线"), "原始 | 不应残留");
+        assert!(!body.contains("标题|带竖线"), "原始 | 不应残留");
+    }
+
+    /// 回归测试：表格「项目」列（project_title）含 `|` 时也必须被转义，
+    /// 否则会向 Markdown 表格多注入一列、破坏渲染。
+    /// ⚠️ 当前 `build_sentinel_note_body` 未转义 project_title，本测试预期失败；
+    /// 待工程师修复（对 project_title 做同 title/detail 的 replace）后应通过。
+    #[test]
+    fn test_build_sentinel_note_body_escapes_project_title() {
+        let findings = vec![RiskFinding {
+            id: "fid-p".to_string(),
+            project_id: "p1".to_string(),
+            project_title: "项目|含竖线".to_string(),
+            risk_type: "overdue".to_string(),
+            severity: "high".to_string(),
+            title: "普通标题".to_string(),
+            detail: "普通详情".to_string(),
+            task_id: "ts1".to_string(),
+            created_at: "2026-07-15T00:00:00".to_string(),
+        }];
+        let report = SentinelReport {
+            summary: String::new(),
+            briefs: vec![],
+        };
+        let body = build_sentinel_note_body(&findings, &report);
+        assert!(
+            body.contains("项目/含竖线"),
+            "project_title 中的 | 应被转义为 /: {}",
+            body
+        );
+        assert!(
+            !body.contains("项目|含竖线"),
+            "project_title 原始 | 不应残留"
+        );
     }
 }
