@@ -2,21 +2,25 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import SentinelBar from '@/modules/dashboard/SentinelBar';
 import { NotifyProvider } from '@/hooks/useNotify';
-import type { RiskFinding } from '@/types';
+import type { RiskFinding, SentinelReport } from '@/types';
 
 const mockGetRiskFindings = vi.fn();
 const mockDismissFinding = vi.fn();
 const mockRescanSentinel = vi.fn();
 const mockGetSentinelEnabled = vi.fn();
 const mockSetSentinelEnabled = vi.fn();
+const mockGetSentinelReport = vi.fn();
+const mockApplySentinelSuggestion = vi.fn();
 const mockListen = vi.fn();
 
 vi.mock('@/services/tauri', () => ({
   getRiskFindings: () => mockGetRiskFindings(),
+  getSentinelReport: () => mockGetSentinelReport(),
   dismissFinding: (...args: unknown[]) => mockDismissFinding(...args),
   rescanSentinel: (...args: unknown[]) => mockRescanSentinel(...args),
   getSentinelEnabled: () => mockGetSentinelEnabled(),
   setSentinelEnabled: (...args: unknown[]) => mockSetSentinelEnabled(...args),
+  applySentinelSuggestion: (...args: unknown[]) => mockApplySentinelSuggestion(...args),
 }));
 
 vi.mock('@tauri-apps/api/event', () => ({
@@ -64,6 +68,8 @@ describe('SentinelBar', () => {
     mockDismissFinding.mockResolvedValue(undefined);
     mockRescanSentinel.mockResolvedValue(undefined);
     mockSetSentinelEnabled.mockResolvedValue(undefined);
+    mockGetSentinelReport.mockResolvedValue(null);
+    mockApplySentinelSuggestion.mockResolvedValue(undefined);
     mockListen.mockResolvedValue(() => {});
   });
 
@@ -175,17 +181,18 @@ describe('SentinelBar', () => {
     });
   });
 
-  it('merges amplified findings by id', async () => {
+  it('renders AI report and adopts suggestion', async () => {
     mockGetSentinelEnabled.mockResolvedValue(true);
     mockGetRiskFindings.mockResolvedValue([
-      makeFinding({ id: 'f1', detail: '原始详情' }),
+      makeFinding({ id: 'f1', detail: '已超过截止日期' }),
     ]);
+    mockGetSentinelReport.mockResolvedValue(null);
 
-    // 捕获 listen 回调以模拟事件推送
-    let amplifiedCallback: ((event: { payload: RiskFinding[] }) => void) | null = null;
-    mockListen.mockImplementation((event: string, cb: (event: { payload: RiskFinding[] }) => void) => {
-      if (event === 'sentinel-findings-amplified') {
-        amplifiedCallback = cb;
+    // 捕获 sentinel-report 事件回调以模拟后端推送
+    let reportCallback: ((event: { payload: SentinelReport }) => void) | null = null;
+    mockListen.mockImplementation((event: string, cb: (event: unknown) => void) => {
+      if (event === 'sentinel-report') {
+        reportCallback = cb as (event: { payload: SentinelReport }) => void;
       }
       return Promise.resolve(() => {});
     });
@@ -193,17 +200,38 @@ describe('SentinelBar', () => {
     renderSentinelBar();
 
     await waitFor(() => {
-      expect(screen.getByText('原始详情')).toBeTruthy();
+      expect(screen.getByText('已超过截止日期')).toBeTruthy();
     });
 
-    // 模拟后端推送 amplified 事件
-    expect(amplifiedCallback).not.toBeNull();
-    amplifiedCallback!({
-      payload: [makeFinding({ id: 'f1', detail: '原始详情\n💡 AI建议' })],
+    // 模拟后端推送 AI 综合研判报告
+    expect(reportCallback).not.toBeNull();
+    reportCallback!({
+      payload: {
+        summary: '整体风险可控，优先处理逾期任务',
+        briefs: [
+          {
+            finding_id: 'f1',
+            root_cause: '排期失误导致逾期',
+            priority: 'P1',
+            suggestions: [
+              { action_type: 'reschedule', target_task_id: 'ts1', label: '推迟到 2026-08-01', payload: '2026-08-01' },
+            ],
+          },
+        ],
+      },
     });
 
     await waitFor(() => {
-      expect(screen.getByText(/💡 AI建议/)).toBeTruthy();
+      expect(screen.getByText('整体风险可控，优先处理逾期任务')).toBeTruthy();
+    });
+    expect(screen.getByText(/排期失误导致逾期/)).toBeTruthy();
+    expect(screen.getByText(/推迟到 2026-08-01/)).toBeTruthy();
+
+    // 点击采纳建议
+    const adoptBtn = screen.getByTitle('采纳：推迟到 2026-08-01');
+    fireEvent.click(adoptBtn);
+    await waitFor(() => {
+      expect(mockApplySentinelSuggestion).toHaveBeenCalledWith('ts1', 'reschedule', '2026-08-01');
     });
   });
 });

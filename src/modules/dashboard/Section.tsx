@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import type { DashboardSection, DashboardCard, DashboardCardType } from '@/types';
+import type { DashboardSection, DashboardCard, DashboardCardType, DashboardSectionType } from '@/types';
 import {
   getDashboardCards,
   createDashboardCard,
@@ -16,8 +16,11 @@ interface SectionProps {
   onDeleted: (id: string) => void;
 }
 
-/** Default card type offered when adding a card to a section. */
-const DEFAULT_CARD_TYPE: DashboardCardType = 'todo';
+/** Default card type for a section — follows the section's type so a "projects" section creates projects cards. */
+function defaultCardType(sectionType: DashboardSectionType): DashboardCardType {
+  if (sectionType === 'projects') return 'projects';
+  return 'todo';
+}
 
 /** Default empty content for each card type. */
 function emptyContentFor(type: DashboardCardType): string {
@@ -25,7 +28,7 @@ function emptyContentFor(type: DashboardCardType): string {
     case 'todo':
       return JSON.stringify({ items: [] });
     case 'projects':
-      return JSON.stringify({ project_filter: { limit: 5 } });
+      return JSON.stringify({ days: 3 });
     case 'memo':
       return JSON.stringify({ text: '' });
     case 'notes':
@@ -87,10 +90,11 @@ export default function Section({ section, onDeleted }: SectionProps) {
 
   const handleAddCard = async () => {
     try {
+      const cardType = defaultCardType(section.section_type);
       const created = await createDashboardCard(
         section.id,
-        DEFAULT_CARD_TYPE,
-        emptyContentFor(DEFAULT_CARD_TYPE),
+        cardType,
+        emptyContentFor(cardType),
       );
       setData((prev) => [...prev, created]);
     } catch (e) {
@@ -148,7 +152,12 @@ export default function Section({ section, onDeleted }: SectionProps) {
           <div className="dash-card-empty">本分区暂无卡片，点击「+ 卡片」添加</div>
         )}
         {cards.map((c) => (
-          <Card key={c.id} card={c} onDeleted={handleCardDeleted} />
+          <Card
+            key={c.id}
+            card={c}
+            onDeleted={handleCardDeleted}
+            dragContext={{ sectionType: section.section_type }}
+          />
         ))}
       </div>
       {dialog}

@@ -1,9 +1,19 @@
-import { useMemo } from 'react';
-import type { DashboardCard, ProjectsCardContent, Project } from '@/types';
-import { getProjects } from '@/services/tauri';
+import { useMemo, useState } from 'react';
+import type {
+  DashboardCard,
+  Project,
+  ProjectRecentSub,
+  ProjectsCardContent,
+} from '@/types';
+import {
+  getProjects,
+  getProjectRecentSubs,
+  updateDashboardCard,
+} from '@/services/tauri';
 import { useAsyncData } from '@/hooks/useAsyncData';
 import { useAppStore } from '@/stores/appStore';
-import { dueUrgencyClass } from '@/utils/date';
+import { useNotify } from '@/hooks/useNotify';
+import { dueUrgencyClass, formatDueDate } from '@/utils/date';
 
 interface ProjectsCardProps {
   card: DashboardCard;
@@ -20,23 +30,35 @@ function parseContent(raw: string): ProjectsCardContent {
   return {};
 }
 
-/** Format a due_date string into a short label; returns '' if empty. */
-function formatDueLabel(due: string): string {
-  if (!due) return '';
-  return due.slice(0, 10);
-}
-
 /**
- * Projects card — read-only facade over the `projects` table.
- * Clicking an item navigates to ProjectsModule with a focus target.
+ * ProjectsCard — 项目工作区卡片。
+ * 绑定单个项目（source_project_id），展示该项目近 N 天到期的未完成子任务。
+ * 未绑定时显示项目选择器；点击任务跳转项目详情。
  */
 export default function ProjectsCard({ card }: ProjectsCardProps) {
   const cfg = useMemo(() => parseContent(card.content), [card.content]);
-  const limit = cfg.project_filter?.limit ?? 5;
+  const days = cfg.days ?? 3;
+  const { notify } = useNotify();
+  const [selecting, setSelecting] = useState(false);
+  // 本地维护绑定状态：初始来自 card.source_project_id，绑定/解绑后立即更新
+  // 无需 reload 整个应用，组件自动重渲染。
+  const [boundProjectId, setBoundProjectId] = useState(card.source_project_id || '');
 
-  const { data: projects, loading } = useAsyncData<Project[]>(
+  // 项目列表（用于绑定选择器）— 仅在未绑定时按需加载
+  const { data: allProjects } = useAsyncData<Project[]>(
     () => getProjects(),
-    [card.id],
+    [boundProjectId, selecting],
+    false,
+    [],
+  );
+
+  // 绑定后加载近 N 天待办
+  const { data: subs, loading } = useAsyncData<ProjectRecentSub[]>(
+    () =>
+      boundProjectId
+        ? getProjectRecentSubs(boundProjectId, days)
+        : Promise.resolve([]),
+    [boundProjectId, days],
     false,
     [],
   );
@@ -44,46 +66,133 @@ export default function ProjectsCard({ card }: ProjectsCardProps) {
   const setActiveModule = useAppStore((s) => s.setActiveModule);
   const setDashboardFocusTarget = useAppStore((s) => s.setDashboardFocusTarget);
 
-  const visible = projects.slice(0, limit);
-
-  const handleOpen = (p: Project) => {
-    setActiveModule('projects');
-    setDashboardFocusTarget({ module: 'projects', id: p.id });
+  /** 绑定项目：持久化 source_project_id 并更新本地 state。 */
+  const handleBindProject = async (p: Project) => {
+    try {
+      await updateDashboardCard(card.id, { sourceProjectId: p.id });
+      setBoundProjectId(p.id);
+      setSelecting(false);
+      notify(`已绑定项目：${p.title}`);
+    } catch (e) {
+      notify(`绑定失败: ${e}`);
+    }
   };
+
+  /** 解绑项目：清空 source_project_id 并更新本地 state。 */
+  const handleUnbind = async () => {
+    try {
+      await updateDashboardCard(card.id, { sourceProjectId: '' });
+      setBoundProjectId('');
+      notify('已解绑项目');
+    } catch (e) {
+      notify(`解绑失败: ${e}`);
+    }
+  };
+
+  /** 点击任务跳转项目详情。 */
+  const handleOpenTask = (sub: ProjectRecentSub) => {
+    setActiveModule('projects');
+    setDashboardFocusTarget({ module: 'projects', id: sub.project_id });
+  };
+
+  // 未绑定 — 显示选择器
+  if (!boundProjectId) {
+    return (
+      <div className="dash-card projects-card">
+        <div className="dash-card-header">
+          <span className="badge">PROJECTS</span>
+          <span style={{ marginLeft: 'auto', fontSize: 11 }}>未绑定</span>
+        </div>
+        <div className="projects-list">
+          {!selecting && (
+            <button
+              className="projects-bind-btn"
+              onClick={() => setSelecting(true)}
+            >
+              + 选择项目绑定
+            </button>
+          )}
+          {selecting && (
+            <>
+              {allProjects.length === 0 && (
+                <div className="dash-card-empty">暂无项目可选</div>
+              )}
+              {allProjects.map((p) => (
+                <div
+                  key={p.id}
+                  className="projects-item"
+                  onClick={() => handleBindProject(p)}
+                  title="点击绑定该项目"
+                >
+                  <div className="projects-item-title">{p.title}</div>
+                  <div className="projects-item-meta">
+                    <span>{Math.round(p.progress)}%</span>
+                    {p.due_date && (
+                      <span className={`projects-item-due ${dueUrgencyClass(p.due_date)}`}>
+                        {p.due_date.slice(0, 10)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+              <button
+                className="projects-bind-btn cancel"
+                onClick={() => setSelecting(false)}
+              >
+                取消
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // 已绑定 — 展示近 N 天待办
+  const boundProject = allProjects.find((p) => p.id === boundProjectId);
+  const projectTitle = subs[0]?.project_title || boundProject?.title || '已绑定项目';
 
   return (
     <div className="dash-card projects-card">
       <div className="dash-card-header">
         <span className="badge">PROJECTS</span>
-        <span style={{ marginLeft: 'auto', fontSize: 11 }}>
-          共 {projects.length} 个
+        <span className="projects-bound-title" title={projectTitle}>
+          {projectTitle}
         </span>
+        <button
+          className="projects-unbind-btn"
+          onClick={handleUnbind}
+          title="解绑项目"
+        >
+          换
+        </button>
       </div>
 
       <div className="projects-list">
         {loading && <div className="dash-card-empty">加载中...</div>}
-        {!loading && visible.length === 0 && (
-          <div className="dash-card-empty">暂无项目</div>
+        {!loading && subs.length === 0 && (
+          <div className="dash-card-empty">
+            近 {days} 天无到期待办
+          </div>
         )}
-        {visible.map((p) => (
+        {subs.map((sub) => (
           <div
-            key={p.id}
+            key={sub.id}
             className="projects-item"
-            onClick={() => handleOpen(p)}
-            title="点击打开项目详情"
+            onClick={() => handleOpenTask(sub)}
+            title={`${sub.main_title} → ${sub.title}`}
           >
-            <div className="projects-item-title">{p.title}</div>
-            <div className="projects-progress-bar">
-              <div
-                className="projects-progress-fill"
-                style={{ width: `${Math.min(100, Math.max(0, p.progress))}%` }}
-              />
-            </div>
+            <div className="projects-item-title">{sub.title}</div>
             <div className="projects-item-meta">
-              <span>{Math.round(p.progress)}%</span>
-              {p.due_date && (
-                <span className={`projects-item-due ${dueUrgencyClass(p.due_date)}`}>
-                  {formatDueLabel(p.due_date)}
+              <span className="projects-item-main">{sub.main_title}</span>
+              {sub.priority === 'high' || sub.priority === 'urgent' ? (
+                <span className={`proj-priority-${sub.priority}`}>
+                  {sub.priority === 'urgent' ? '紧急' : '高优'}
+                </span>
+              ) : null}
+              {sub.due_date && (
+                <span className={`projects-item-due ${dueUrgencyClass(sub.due_date)}`}>
+                  {formatDueDate(sub.due_date)}
                 </span>
               )}
             </div>

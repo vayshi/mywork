@@ -1,4 +1,4 @@
-import type { DashboardCard, DashboardCardType } from '@/types';
+import type { DashboardCard, DashboardCardType, DashboardSectionType } from '@/types';
 import { deleteDashboardCard } from '@/services/tauri';
 import { useNotify } from '@/hooks/useNotify';
 import TodoCard from './cards/TodoCard';
@@ -7,6 +7,8 @@ import ProjectsCard from './cards/ProjectsCard';
 interface CardProps {
   card: DashboardCard;
   onDeleted: (id: string) => void;
+  /** 拖拽上下文：仅 todo 分区启用跨卡片拖拽。 */
+  dragContext?: { sectionType: DashboardSectionType };
 }
 
 /** Human-readable label for each card type badge. */
@@ -22,7 +24,7 @@ const TYPE_LABEL: Record<DashboardCardType, string> = {
  * Memo / Notes cards are part of P2 scope and intentionally not implemented;
  * they show a placeholder instead so the layout still renders.
  */
-export default function Card({ card, onDeleted }: CardProps) {
+export default function Card({ card, onDeleted, dragContext }: CardProps) {
   const { notify } = useNotify();
 
   const handleDelete = async () => {
@@ -37,7 +39,7 @@ export default function Card({ card, onDeleted }: CardProps) {
   const renderInner = () => {
     switch (card.card_type) {
       case 'todo':
-        return <TodoCard card={card} />;
+        return <TodoCard card={card} dragContext={dragContext} />;
       case 'projects':
         return <ProjectsCard card={card} />;
       case 'memo':

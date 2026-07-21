@@ -83,6 +83,26 @@ export function useChat(): UseChatReturn {
   // Throttle setState to avoid high-frequency array allocation during streaming
   const pendingFlush = useRef(false);
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /** 立即把 streamRef.current 同步到 messages 末尾的 assistant 气泡。
+   *  用于流结束、错误、卸载等场景，避免 50ms 节流计时器未触发就丢帧。
+   */
+  const flushNow = useCallback(() => {
+    if (flushTimer.current) {
+      clearTimeout(flushTimer.current);
+      flushTimer.current = null;
+    }
+    pendingFlush.current = false;
+    setMessages((prev) => {
+      const updated = [...prev];
+      const last = updated[updated.length - 1];
+      if (last && last.role === 'assistant') {
+        updated[updated.length - 1] = { ...last, content: streamRef.current };
+      }
+      return updated;
+    });
+  }, []);
+
   useEffect(() => {
     if (!isTauri()) return;
     const unlistenStream = listen<string>('chat-stream', (event) => {
@@ -91,6 +111,7 @@ export function useChat(): UseChatReturn {
         pendingFlush.current = true;
         flushTimer.current = setTimeout(() => {
           pendingFlush.current = false;
+          flushTimer.current = null;
           setMessages((prev) => {
             const updated = [...prev];
             const last = updated[updated.length - 1];
@@ -138,12 +159,29 @@ export function useChat(): UseChatReturn {
     try {
       if (isTauri()) {
         await chatExecute(text.trim());
+        // 流结束后强制同步 flush 一次，确保 50ms 计时器中未落盘的最后帧写入 UI
+        flushNow();
       } else {
         await new Promise((r) => setTimeout(r, 600));
         streamRef.current = '(Browser mode: Tauri backend not available)';
+        // 浏览器兜底：原先只写 streamRef 从不 setMessages，导致 assistant 气泡恒为空
+        setMessages((prev) => {
+          const updated = [...prev];
+          const last = updated[updated.length - 1];
+          if (last && last.role === 'assistant') {
+            updated[updated.length - 1] = { ...last, content: streamRef.current };
+          }
+          return updated;
+        });
       }
     } catch (e) {
       logger.error('[chat] sendMessage failed:', e);
+      // 错误分支：清除 pending 计时器，避免 stale flush 覆盖错误信息
+      if (flushTimer.current) {
+        clearTimeout(flushTimer.current);
+        flushTimer.current = null;
+        pendingFlush.current = false;
+      }
       streamRef.current = `❌ 执行失败: ${e}`;
       setMessages((prev) => {
         const updated = [...prev];
@@ -155,7 +193,7 @@ export function useChat(): UseChatReturn {
       });
     }
     setIsRunning(false);
-  }, [isRunning]);
+  }, [isRunning, flushNow]);
 
   const clearMessages = useCallback(() => {
     setMessages([]);

@@ -17,6 +17,16 @@ vi.mock('@/services/tauri', () => ({
   getRiskFindings: vi.fn().mockResolvedValue([]),
   getSentinelEnabled: vi.fn().mockResolvedValue(false),
   getSelectableTaskSubs: vi.fn().mockResolvedValue([]),
+  wikiGetIndex: vi.fn().mockResolvedValue({
+    wiki_root: '/tmp/wiki',
+    index_content: '',
+    hot_content: '',
+    tree: [],
+    total_pages: 0,
+  }),
+  createDirectory: vi.fn().mockResolvedValue(undefined),
+  readTextFile: vi.fn().mockResolvedValue(''),
+  writeTextFile: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('@tauri-apps/api/event', () => ({

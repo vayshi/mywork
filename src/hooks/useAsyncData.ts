@@ -28,21 +28,25 @@ export function useAsyncData<T>(
     loading: true,
     error: null,
   });
-  const cancelledRef = useRef(false);
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
   const { notify } = useNotify();
+  // 每次请求递增 runId，旧请求 resolve 时若 runId 不匹配则丢弃结果。
+  // 修复单一 cancelledRef 布尔守卫竞态：deps 变化时 cleanup 置 true 后新一轮立即置 false，
+  // 导致上一轮未 resolve 的 fetch 用旧数据覆盖新数据。
+  const runIdRef = useRef(0);
 
   const execute = useCallback(async () => {
-    cancelledRef.current = false;
+    const myRunId = ++runIdRef.current;
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
       const result = await fetcherRef.current();
-      if (!cancelledRef.current) {
+      // 仅当本次请求仍是最新一轮时才写入状态
+      if (runIdRef.current === myRunId) {
         setState({ data: result, loading: false, error: null });
       }
     } catch (e) {
-      if (!cancelledRef.current) {
+      if (runIdRef.current === myRunId) {
         const msg = String(e);
         setState((s) => ({ ...s, loading: false, error: msg }));
         if (showError) notify(msg);
@@ -52,10 +56,10 @@ export function useAsyncData<T>(
   }, deps);
 
   useEffect(() => {
-    cancelledRef.current = false;
     execute();
     return () => {
-      cancelledRef.current = true;
+      // 卸载/依赖变更时使当前 runId 失效，丢弃未 resolve 的请求
+      runIdRef.current += 1;
     };
   }, [execute]);
 

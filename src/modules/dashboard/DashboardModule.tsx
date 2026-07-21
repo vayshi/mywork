@@ -8,6 +8,7 @@ import { useAsyncData } from '@/hooks/useAsyncData';
 import { useNotify } from '@/hooks/useNotify';
 import Section from './Section';
 import QuickActions from './QuickActions';
+import InspirationWidget from './InspirationWidget';
 import WeekCalendar from './widgets/WeekCalendar';
 import Pomodoro from './widgets/Pomodoro';
 import Countdown from './widgets/Countdown';
@@ -65,6 +66,7 @@ export default function DashboardModule() {
           <Pomodoro />
           <Countdown />
           <QuickActions />
+          <InspirationWidget />
         </aside>
 
         {/* ── Right: Sections + Cards ── */}

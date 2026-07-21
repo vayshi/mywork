@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import { useChat } from '@/hooks/useChat';
 
 // Mock @tauri-apps/api/event
@@ -12,24 +12,98 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(() => Promise.resolve()),
 }));
 
-// Mock @/services/tauri
+/**
+ * Deferred Promise：允许测试精确控制历史加载完成的时机。
+ * U4 R9 引入初始 isRunning=true 守卫后，需要在 promise pending
+ * 时断言守卫生效，再手动 resolve 释放守卫。
+ */
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+// Mock @/services/tauri：提供 chatExecute / listChatMessages / clearChatMessages
+// listChatMessages 默认返回一个 pending 的 deferred，便于测试守卫
+let historyDeferred: Deferred<unknown[]> | null = null;
+const listChatMessagesMock = vi.fn(() => {
+  historyDeferred = createDeferred<unknown[]>();
+  return historyDeferred.promise;
+});
+const clearChatMessagesMock = vi.fn(() => Promise.resolve());
 vi.mock('@/services/tauri', () => ({
   chatExecute: vi.fn(() => Promise.resolve()),
+  listChatMessages: () => listChatMessagesMock(),
+  clearChatMessages: () => clearChatMessagesMock(),
 }));
+
+/** 等待 useChat 初始历史加载完成（isRunning 从 true 变为 false）。 */
+async function waitForHistoryLoaded(
+  result: { current: { isRunning: boolean } },
+): Promise<void> {
+  await waitFor(() => expect(result.current.isRunning).toBe(false));
+}
 
 describe('useChat', () => {
   beforeEach(() => {
     localStorage.clear();
+    // 模拟 Tauri 运行环境，使 isTauri() 返回 true 走历史加载分支
+    (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {};
+    listChatMessagesMock.mockReset();
+    historyDeferred = null;
+    // 默认 mock：返回 pending deferred（测试可手动 resolve）
+    listChatMessagesMock.mockImplementation(() => {
+      historyDeferred = createDeferred<unknown[]>();
+      return historyDeferred.promise;
+    });
+    clearChatMessagesMock.mockReset();
+    clearChatMessagesMock.mockResolvedValue(undefined);
   });
 
-  it('should start with empty messages', () => {
+  it('should start with isRunning=true during history load, then false', async () => {
     const { result } = renderHook(() => useChat());
-    expect(result.current.messages).toEqual([]);
+    // 历史加载 promise 仍 pending：isRunning 守卫应处于 true
+    expect(result.current.isRunning).toBe(true);
+    // 释放 pending promise，让加载完成
+    await act(async () => {
+      historyDeferred?.resolve([]);
+    });
+    await waitForHistoryLoaded(result);
     expect(result.current.isRunning).toBe(false);
+    expect(result.current.messages).toEqual([]);
+  });
+
+  it('should block sendMessage while history is loading', async () => {
+    const { result } = renderHook(() => useChat());
+    // 历史加载未完成时调用 sendMessage 应被守卫拦截
+    expect(result.current.isRunning).toBe(true);
+    await act(async () => {
+      await result.current.sendMessage('hello');
+    });
+    // 守卫拦截：不会追加任何消息
+    expect(result.current.messages.length).toBe(0);
+    // 释放 pending promise 避免影响后续测试
+    await act(async () => {
+      historyDeferred?.resolve([]);
+    });
   });
 
   it('should add user and assistant messages on send', async () => {
     const { result } = renderHook(() => useChat());
+    // 先释放历史加载守卫
+    await act(async () => {
+      historyDeferred?.resolve([]);
+    });
+    await waitForHistoryLoaded(result);
 
     await act(async () => {
       await result.current.sendMessage('hello');
@@ -43,6 +117,10 @@ describe('useChat', () => {
 
   it('should not send empty messages', async () => {
     const { result } = renderHook(() => useChat());
+    await act(async () => {
+      historyDeferred?.resolve([]);
+    });
+    await waitForHistoryLoaded(result);
 
     await act(async () => {
       await result.current.sendMessage('');
@@ -53,6 +131,10 @@ describe('useChat', () => {
 
   it('should not send whitespace-only messages', async () => {
     const { result } = renderHook(() => useChat());
+    await act(async () => {
+      historyDeferred?.resolve([]);
+    });
+    await waitForHistoryLoaded(result);
 
     await act(async () => {
       await result.current.sendMessage('   ');
@@ -63,6 +145,10 @@ describe('useChat', () => {
 
   it('should clear messages', async () => {
     const { result } = renderHook(() => useChat());
+    await act(async () => {
+      historyDeferred?.resolve([]);
+    });
+    await waitForHistoryLoaded(result);
 
     await act(async () => {
       await result.current.sendMessage('test');
@@ -77,58 +163,12 @@ describe('useChat', () => {
     expect(result.current.messages.length).toBe(0);
   });
 
-  it('should persist messages to localStorage', async () => {
-    const { result } = renderHook(() => useChat());
-
-    await act(async () => {
-      await result.current.sendMessage('persist me');
-    });
-
-    const stored = localStorage.getItem('personal-os-chat-history');
-    expect(stored).toBeTruthy();
-    const parsed = JSON.parse(stored!);
-    expect(parsed.length).toBe(2);
-    expect(parsed[0].content).toBe('persist me');
-  });
-
-  it('should load history from localStorage on init', () => {
-    const history = [
-      { id: '1', role: 'user', content: 'old msg', timestamp: 1000 },
-      { id: '2', role: 'assistant', content: 'old reply', timestamp: 1001 },
-    ];
-    localStorage.setItem('personal-os-chat-history', JSON.stringify(history));
-
-    const { result } = renderHook(() => useChat());
-    expect(result.current.messages.length).toBe(2);
-    expect(result.current.messages[0].content).toBe('old msg');
-  });
-
-  it('should trim history to 50 messages', async () => {
-    // Pre-populate localStorage with 48 messages
-    const history = Array.from({ length: 48 }, (_, i) => ({
-      id: `msg-${i}`,
-      role: 'user' as const,
-      content: `message ${i}`,
-      timestamp: 1000 + i,
-    }));
-    localStorage.setItem('personal-os-chat-history', JSON.stringify(history));
-
-    const { result } = renderHook(() => useChat());
-    expect(result.current.messages.length).toBe(48);
-
-    // Send 3 more messages (total 50+2 = 52, should trim to 50)
-    for (let i = 0; i < 3; i++) {
-      await act(async () => {
-        await result.current.sendMessage(`new ${i}`);
-      });
-    }
-
-    const stored = JSON.parse(localStorage.getItem('personal-os-chat-history')!);
-    expect(stored.length).toBe(50);
-  }, 10000);
-
   it('should generate unique message ids', async () => {
     const { result } = renderHook(() => useChat());
+    await act(async () => {
+      historyDeferred?.resolve([]);
+    });
+    await waitForHistoryLoaded(result);
 
     await act(async () => {
       await result.current.sendMessage('first');
@@ -145,6 +185,10 @@ describe('useChat', () => {
 
   it('should set isRunning to false after send completes', async () => {
     const { result } = renderHook(() => useChat());
+    await act(async () => {
+      historyDeferred?.resolve([]);
+    });
+    await waitForHistoryLoaded(result);
 
     await act(async () => {
       await result.current.sendMessage('test');
@@ -158,6 +202,10 @@ describe('useChat', () => {
     vi.mocked(chatExecute).mockRejectedValueOnce(new Error('network error'));
 
     const { result } = renderHook(() => useChat());
+    await act(async () => {
+      historyDeferred?.resolve([]);
+    });
+    await waitForHistoryLoaded(result);
 
     await act(async () => {
       await result.current.sendMessage('test');
