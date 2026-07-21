@@ -1,0 +1,51 @@
+%% delete_kb_note（带 confirm 护栏）
+sequenceDiagram
+    autonumber
+    actor User
+    participant Loop as loop_runner
+    participant LLM as RllmProvider
+    participant Disp as tools::dispatch
+    participant KB as knowledge_core delete_kb_note_impl
+    participant Svc as MemoService
+    participant MF as MemoFile
+
+    User->>Loop: "删除笔记 X"（明确要求）
+    Loop->>LLM: chat(system+tools)
+    LLM-->>Loop: tool_call delete_kb_note{id, confirm:true}
+    Loop->>Disp: dispatch(state, call)
+    Disp->>Disp: confirm==true ?
+    Disp->>KB: delete_kb_note_impl(state, id)
+    KB->>Svc: delete_memo(id)
+    Svc->>MF: resolve + remove .md + sync_index
+    MF-->>Loop: DeletedNoteResult{file_removed:true}
+    Loop->>LLM: tool_result(success)
+    LLM-->>Loop: 最终确认文案
+    Loop-->>User: streamed
+
+%% rename_kb_tag（dry_run 预览 → 提交两段式）
+sequenceDiagram
+    autonumber
+    actor User
+    participant Loop as loop_runner
+    participant LLM as RllmProvider
+    participant Disp as tools::dispatch
+    participant KB as knowledge_core rename_kb_tag_impl
+    participant Svc as MemoService
+    participant MF as MemoFile
+
+    User->>Loop: "把标签 旅行/泰国 整棵改名到中国/泰国"
+    Loop->>LLM: chat(system 含护栏)
+    LLM-->>Loop: tool_call rename_kb_tag{old,new, dry_run:true}
+    Loop->>Disp: dispatch
+    Disp->>KB: rename_kb_tag_impl(old,new,true)
+    KB->>Svc: list_all_memos + 只读扫描 tags
+    KB-->>Loop: MoveTagReport{dry_run:true, affected_ids:[...], renamed_tags:[...]}
+    Loop->>LLM: 预览受影响 N 篇
+    LLM-->>Loop: tool_call rename_kb_tag{old,new, dry_run:false}
+    Loop->>Disp: dispatch
+    Disp->>KB: rename_kb_tag_impl(old,new,false)
+    KB->>Svc: move_memo_tag_locked(old,new)
+    Svc->>MF: 逐 memo 改写 #tag + 原子写 + index 同步
+    MF-->>Loop: MoveTagReport{dry_run:false}
+    Loop->>LLM: 提交结果
+    LLM-->>Loop: 最终文案

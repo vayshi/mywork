@@ -294,8 +294,13 @@ fn build_system_prompt(kb_hits: &[crate::commands::knowledge::KbHit]) -> String 
     prompt.push_str("- `list_kb_notes`：列出笔记（可按关键字过滤标题/摘要/标签）\n");
     prompt.push_str("- `create_kb_note`：新建一篇笔记（body 可含 Markdown，append-only 最低风险）\n");
     prompt.push_str("- `edit_kb_note`：精确串替换修改笔记（类 Claude Code Edit）。修改前务必先 `read_kb_note` 拿到真实 id 与最新正文，再做精确子串替换；不要凭空重写整篇。\n");
+    prompt.push_str("- `delete_kb_note`：删除一篇笔记（破坏性、不可逆）。必须带 `confirm: true` 才会真正删除；调用前务必先 `read_kb_note` 确认目标。\n");
+    prompt.push_str("- `rename_kb_note`：重命名一篇笔记（改标题 → 改 .md 文件名，id 不变）。先 `read_kb_note` 确认目标。\n");
+    prompt.push_str("- `rename_kb_tag`：按路径式 tag（如 `旅行/泰国`）整棵子树重命名。务必先以 `dry_run: true` 预览将被改写的笔记清单与 tag 映射，确认无误后再以 `dry_run: false` 提交。\n");
     prompt.push_str("注意：不要凭空猜测笔记 id，先用 search_kb_notes / list_kb_notes 拿到真实 id 再操作。\n");
-    prompt.push_str("删除 / 改名 / 重命名 tag 等破坏性操作默认不提供；仅当用户在对话中明确要求时才进行，且应先 read 确认目标。\n");
+    prompt.push_str("破坏性操作 `delete_kb_note` / `rename_kb_note` / `rename_kb_tag` 现已提供但不可逆，仅当用户在对话中明确要求时才调用，且必须先 `read`/`list`/`search` 确认目标与受影响范围：\n");
+    prompt.push_str("- `delete_kb_note` 必须带 `confirm: true` 才会真正删除；\n");
+    prompt.push_str("- `rename_kb_tag` 务必先以 `dry_run: true` 预览将被改写的笔记清单与 tag 映射，确认无误后再以 `dry_run: false` 提交。\n");
 
     prompt
 }
@@ -367,9 +372,21 @@ mod tests {
         assert!(prompt.contains("list_kb_notes"), "应提及 list_kb_notes");
         assert!(prompt.contains("create_kb_note"), "应提及 create_kb_note");
         assert!(prompt.contains("edit_kb_note"), "应提及 edit_kb_note");
+        // T4 (C 档)：破坏性 / 批量工具
+        assert!(prompt.contains("delete_kb_note"), "应提及 delete_kb_note");
+        assert!(prompt.contains("rename_kb_note"), "应提及 rename_kb_note");
+        assert!(prompt.contains("rename_kb_tag"), "应提及 rename_kb_tag");
         assert!(
             prompt.contains("破坏性操作"),
             "应提示破坏性操作护栏"
+        );
+        assert!(
+            prompt.contains("confirm"),
+            "应提示 delete_kb_note 需 confirm:true"
+        );
+        assert!(
+            prompt.contains("dry_run"),
+            "应提示 rename_kb_tag 先 dry_run 预览"
         );
     }
 

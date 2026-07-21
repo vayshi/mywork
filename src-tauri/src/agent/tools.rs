@@ -13,8 +13,8 @@ use crate::agent::types::{ToolCall, ToolSpec};
 use crate::commands::knowledge::search_kb_impl as search_business_kb_impl;
 use crate::db::AppState;
 use crate::knowledge_core::{
-    create_kb_impl, edit_kb_impl, list_kb_impl, read_kb_impl,
-    search_kb_impl as search_kb_notes_impl,
+    create_kb_impl, delete_kb_note_impl, edit_kb_impl, list_kb_impl, read_kb_impl,
+    rename_kb_note_impl, rename_kb_tag_impl, search_kb_impl as search_kb_notes_impl,
 };
 use rusqlite::params;
 use serde::Serialize;
@@ -217,6 +217,73 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                 "required": ["id", "old_text", "new_text"]
             }),
         },
+        // ── T4 (C 档)：破坏性 / 批量 KB 工具 ──
+        ToolSpec {
+            name: "delete_kb_note".into(),
+            description: "删除一篇知识库笔记（破坏性、不可逆）。必须带 confirm:true 才会真正删除；\
+                          调用前务必先 read_kb_note 确认目标（id 或 filename 均可）。"
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "笔记 id（6 位 key）或文件名"
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "description": "必须为 true 才会真正删除，默认 false（安全护栏）",
+                        "default": false
+                    }
+                },
+                "required": ["id"]
+            }),
+        },
+        ToolSpec {
+            name: "rename_kb_note".into(),
+            description: "重命名一篇知识库笔记（改标题 → 改 .md 文件名，id 不变、引用不断）。\
+                          调用前务必先 read_kb_note 确认目标。"
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "笔记 id（6 位 key）或文件名"
+                    },
+                    "new_title": {
+                        "type": "string",
+                        "description": "新标题（非空；会同步改写 .md 文件名"
+                    }
+                },
+                "required": ["id", "new_title"]
+            }),
+        },
+        ToolSpec {
+            name: "rename_kb_tag".into(),
+            description: "按路径式 tag（如 旅行/泰国）整棵子树批量重命名。\
+                          务必先 dry_run:true 预览将被改写的笔记清单与 tag 映射，确认无误后再 dry_run:false 提交。"
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "old_tag": {
+                        "type": "string",
+                        "description": "旧 tag 路径（如 旅行/泰国）"
+                    },
+                    "new_tag": {
+                        "type": "string",
+                        "description": "新 tag 路径（如 中国/泰国）"
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "true 仅预览不落盘（默认）；false 才真正提交批量改写",
+                        "default": true
+                    }
+                },
+                "required": ["old_tag", "new_tag"]
+            }),
+        },
     ]
 }
 
@@ -383,6 +450,10 @@ pub async fn dispatch(state: &AppState, call: &ToolCall) -> Result<String, Strin
         "list_kb_notes" => dispatch_list_kb_notes(state, args),
         "create_kb_note" => dispatch_create_kb_note(state, args),
         "edit_kb_note" => dispatch_edit_kb_note(state, args),
+        // ── T4 (C 档)：破坏性 / 批量 KB 工具 ──
+        "delete_kb_note" => dispatch_delete_kb_note(state, args),
+        "rename_kb_note" => dispatch_rename_kb_note(state, args),
+        "rename_kb_tag" => dispatch_rename_kb_tag(state, args),
         "feishu_send_message" => dispatch_feishu_send_message(state, args).await,
         "feishu_list_approvals" => dispatch_feishu_list_approvals(state, args).await,
         "feishu_read_doc" => dispatch_feishu_read_doc(state, args).await,
@@ -563,6 +634,73 @@ fn dispatch_edit_kb_note(state: &AppState, args: serde_json::Value) -> Result<St
         .ok_or("edit_kb_note: new_text required")?;
     let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
     let result = edit_kb_impl(state, id, old_text, new_text, dry_run)?;
+    serde_json::to_string(&ToolResult {
+        success: true,
+        data: Some(result),
+        error: None,
+    })
+    .map_err(|e| format!("serialize failed: {}", e))
+}
+
+/// 执行 delete_kb_note 工具调用（破坏性，带 confirm 护栏）。
+///
+/// 护栏：`confirm != true` 时**直接 Err**，不调用 impl，物理文件与 index 均不动。
+/// 仅当 `confirm: true` 才真正删除。返回值经 `delete_kb_note_impl` → `ToolResult` JSON。
+fn dispatch_delete_kb_note(state: &AppState, args: serde_json::Value) -> Result<String, String> {
+    let id = args
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or("delete_kb_note: id required")?;
+    let confirm = args
+        .get("confirm")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !confirm {
+        return Err("delete_kb_note requires confirm:true to actually delete".to_string());
+    }
+    let result = delete_kb_note_impl(state, id)?;
+    serde_json::to_string(&ToolResult {
+        success: true,
+        data: Some(result),
+        error: None,
+    })
+    .map_err(|e| format!("serialize failed: {}", e))
+}
+
+/// 执行 rename_kb_note 工具调用（改标题 → 改 .md 文件名）。
+fn dispatch_rename_kb_note(state: &AppState, args: serde_json::Value) -> Result<String, String> {
+    let id = args
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or("rename_kb_note: id required")?;
+    let new_title = args
+        .get("new_title")
+        .and_then(|v| v.as_str())
+        .ok_or("rename_kb_note: new_title required")?;
+    let result = rename_kb_note_impl(state, id, new_title)?;
+    serde_json::to_string(&ToolResult {
+        success: true,
+        data: Some(result),
+        error: None,
+    })
+    .map_err(|e| format!("serialize failed: {}", e))
+}
+
+/// 执行 rename_kb_tag 工具调用（路径式 tag 整棵子树批量改名，带 dry_run 预览护栏）。
+fn dispatch_rename_kb_tag(state: &AppState, args: serde_json::Value) -> Result<String, String> {
+    let old_tag = args
+        .get("old_tag")
+        .and_then(|v| v.as_str())
+        .ok_or("rename_kb_tag: old_tag required")?;
+    let new_tag = args
+        .get("new_tag")
+        .and_then(|v| v.as_str())
+        .ok_or("rename_kb_tag: new_tag required")?;
+    let dry_run = args
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let result = rename_kb_tag_impl(state, old_tag, new_tag, dry_run)?;
     serde_json::to_string(&ToolResult {
         success: true,
         data: Some(result),
@@ -904,8 +1042,8 @@ mod tests {
     #[test]
     fn test_builtin_tools_count() {
         let tools = builtin_tools();
-        // 现有 5 个业务库工具 + T4 新增 5 个 Markdown 知识库工具
-        assert_eq!(tools.len(), 10);
+        // 现有 5 个业务库工具 + T4(A/B 档) 5 个 Markdown 知识库工具 + T4(C 档) 3 个破坏性/批量工具
+        assert_eq!(tools.len(), 13);
         for t in &tools {
             assert!(!t.name.is_empty());
             assert!(!t.description.is_empty());
@@ -928,6 +1066,10 @@ mod tests {
         assert!(tools.iter().any(|t| t.name == "list_kb_notes"));
         assert!(tools.iter().any(|t| t.name == "create_kb_note"));
         assert!(tools.iter().any(|t| t.name == "edit_kb_note"));
+        // T4 新增 C 档破坏性 / 批量工具
+        assert!(tools.iter().any(|t| t.name == "delete_kb_note"));
+        assert!(tools.iter().any(|t| t.name == "rename_kb_note"));
+        assert!(tools.iter().any(|t| t.name == "rename_kb_tag"));
     }
 
     #[tokio::test]
@@ -1062,7 +1204,7 @@ mod tests {
     async fn test_list_tools_empty_mcp_returns_only_builtin() {
         let mgr = McpServerManager::new();
         let tools = list_tools(&mgr, false).await;
-        assert_eq!(tools.len(), 10, "空 McpServerManager 应只返回 10 个内置工具（5 业务 + 5 KB）");
+        assert_eq!(tools.len(), 13, "空 McpServerManager 应只返回 13 个内置工具（5 业务 + 5 KB + 3 C档）");
         // 验证全部 5 个内置业务工具名
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"search_kb"));
@@ -1076,6 +1218,10 @@ mod tests {
         assert!(names.contains(&"list_kb_notes"));
         assert!(names.contains(&"create_kb_note"));
         assert!(names.contains(&"edit_kb_note"));
+        // T4 新增 C 档破坏性 / 批量工具名
+        assert!(names.contains(&"delete_kb_note"));
+        assert!(names.contains(&"rename_kb_note"));
+        assert!(names.contains(&"rename_kb_tag"));
         // 不应包含任何 mcp__ 前缀工具
         assert!(
             !tools.iter().any(|t| t.name.starts_with("mcp__")),
@@ -1093,8 +1239,8 @@ mod tests {
         let tools = list_tools(&mgr, false).await;
         assert_eq!(
             tools.len(),
-            10,
-            "未 start 的 server 不应贡献工具，应仍为 10 个内置工具（5 业务 + 5 KB）"
+            13,
+            "未 start 的 server 不应贡献工具，应仍为 13 个内置工具（5 业务 + 5 KB + 3 C档）"
         );
         assert!(!tools.iter().any(|t| t.name.starts_with("mcp__")));
     }
@@ -1254,8 +1400,8 @@ mod tests {
         let tools = list_tools(&mgr, true).await;
         assert_eq!(
             tools.len(),
-            13,
-            "feishu_enabled=true 应返回 10 内置（5 业务 + 5 KB）+ 3 飞书 = 13 个工具"
+            16,
+            "feishu_enabled=true 应返回 13 内置（5 业务 + 5 KB + 3 C档）+ 3 飞书 = 16 个工具"
         );
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"feishu_send_message"));
@@ -1268,7 +1414,7 @@ mod tests {
     async fn test_list_tools_with_feishu_disabled() {
         let mgr = McpServerManager::new();
         let tools = list_tools(&mgr, false).await;
-        assert_eq!(tools.len(), 10, "feishu_enabled=false 应只返回 10 个内置工具（5 业务 + 5 KB）");
+        assert_eq!(tools.len(), 13, "feishu_enabled=false 应只返回 13 个内置工具（5 业务 + 5 KB + 3 C档）");
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert!(!names.contains(&"feishu_send_message"));
         assert!(!names.contains(&"feishu_list_approvals"));
@@ -1280,9 +1426,9 @@ mod tests {
     async fn test_list_tools_from_connections_feishu_toggle() {
         let connections: Vec<(String, Arc<McpServerConnection>)> = Vec::new();
         let enabled = list_tools_from_connections(&connections, true).await;
-        assert_eq!(enabled.len(), 13);
+        assert_eq!(enabled.len(), 16);
         let disabled = list_tools_from_connections(&connections, false).await;
-        assert_eq!(disabled.len(), 10);
+        assert_eq!(disabled.len(), 13);
     }
 
     // ── U4: read_feishu_config / require_feishu_config 测试 ──
@@ -1712,6 +1858,126 @@ mod tests {
         let arr = v["data"].as_array().unwrap();
         assert_eq!(arr.len(), 1, "按标题关键字过滤应只命中 1 条");
         assert!(arr[0]["filename"].as_str().unwrap().contains("香蕉"));
+    }
+
+    // ── T4 (C 档)：破坏性 / 批量 KB 工具分发 ──
+
+    /// delete_kb_note 无 confirm → Err（护栏，物理文件不动）；confirm:true → 成功删除。
+    #[tokio::test]
+    async fn test_dispatch_delete_kb_note_requires_confirm_then_deletes() {
+        let (temp, state) = kb_enabled_state();
+        let _ = &temp;
+        let id = crate::knowledge_core::create_kb_impl(&state, "del", "# del\n\nx", &[])
+            .unwrap()
+            .id;
+
+        // 无 confirm
+        let no_confirm = ToolCall {
+            id: "d0".into(),
+            name: "delete_kb_note".into(),
+            arguments: serde_json::json!({ "id": id }).to_string(),
+        };
+        let r = dispatch(&state, &no_confirm).await;
+        assert!(r.is_err(), "缺少 confirm 应被拦截");
+        assert!(
+            r.unwrap_err().contains("confirm"),
+            "错误应提示需要 confirm"
+        );
+        // 未删除：仍可 read
+        assert!(crate::knowledge_core::read_kb_impl(&state, &id).is_ok());
+
+        // confirm:true → 真正删除
+        let with_confirm = ToolCall {
+            id: "d1".into(),
+            name: "delete_kb_note".into(),
+            arguments: serde_json::json!({ "id": id, "confirm": true }).to_string(),
+        };
+        let deleted = dispatch(&state, &with_confirm).await.unwrap();
+        let dv: serde_json::Value = serde_json::from_str(&deleted).unwrap();
+        assert_eq!(dv["success"], true);
+        assert_eq!(dv["data"]["id"], id);
+        assert_eq!(dv["data"]["file_removed"], true);
+        assert!(
+            crate::knowledge_core::read_kb_impl(&state, &id).is_err(),
+            "删除后 read 应失败"
+        );
+    }
+
+    /// rename_kb_note：改名后 filename 变化、id 不变。
+    #[tokio::test]
+    async fn test_dispatch_rename_kb_note_changes_filename() {
+        let (temp, state) = kb_enabled_state();
+        let _ = &temp;
+        let id = crate::knowledge_core::create_kb_impl(&state, "old", "# old\n\nx", &[])
+            .unwrap()
+            .id;
+        let call = ToolCall {
+            id: "r1".into(),
+            name: "rename_kb_note".into(),
+            arguments: serde_json::json!({ "id": id, "new_title": "new" }).to_string(),
+        };
+        let result = dispatch(&state, &call).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(v["success"], true);
+        assert_eq!(v["data"]["id"], id, "id 不变");
+        assert_eq!(v["data"]["filename"], "new.md");
+    }
+
+    /// rename_kb_tag：dry_run 预览（不落盘）→ 再 dry_run:false 提交（落盘）。
+    #[tokio::test]
+    async fn test_dispatch_rename_kb_tag_dry_run_then_commit() {
+        let (temp, state) = kb_enabled_state();
+        let _ = &temp;
+        let n1 = crate::knowledge_core::create_kb_impl(
+            &state,
+            "泰国",
+            "# 泰国\n\nx",
+            &["旅行/泰国".to_string()],
+        )
+        .unwrap();
+        crate::knowledge_core::create_kb_impl(
+            &state,
+            "曼谷",
+            "# 曼谷\n\nx",
+            &["旅行/泰国/曼谷".to_string()],
+        )
+        .unwrap();
+
+        // 预览
+        let preview = ToolCall {
+            id: "p1".into(),
+            name: "rename_kb_tag".into(),
+            arguments: serde_json::json!({ "old_tag": "旅行/泰国", "new_tag": "中国/泰国", "dry_run": true })
+                .to_string(),
+        };
+        let pv: serde_json::Value =
+            serde_json::from_str(&dispatch(&state, &preview).await.unwrap()).unwrap();
+        assert_eq!(pv["success"], true);
+        assert_eq!(pv["data"]["dry_run"], true);
+        assert_eq!(pv["data"]["affected_count"], 2);
+        assert!(pv["data"]["affected_ids"].as_array().unwrap().len() == 2);
+
+        // 预览不应落盘
+        let body = crate::knowledge_core::read_kb_impl(&state, &n1.id).unwrap().body;
+        assert!(body.contains("#旅行/泰国"));
+        assert!(!body.contains("#中国/泰国"));
+
+        // 提交
+        let commit = ToolCall {
+            id: "c1".into(),
+            name: "rename_kb_tag".into(),
+            arguments: serde_json::json!({ "old_tag": "旅行/泰国", "new_tag": "中国/泰国", "dry_run": false })
+                .to_string(),
+        };
+        let cv: serde_json::Value =
+            serde_json::from_str(&dispatch(&state, &commit).await.unwrap()).unwrap();
+        assert_eq!(cv["success"], true);
+        assert_eq!(cv["data"]["dry_run"], false);
+
+        // 落盘后新 tag 生效
+        let body2 = crate::knowledge_core::read_kb_impl(&state, &n1.id).unwrap().body;
+        assert!(body2.contains("#中国/泰国"));
+        assert!(!body2.contains("#旅行/泰国"));
     }
 
     /// 回归：legacy `search_kb`（业务表 FTS5）与 `search_kb_notes`（Markdown 真源）是两套独立系统。

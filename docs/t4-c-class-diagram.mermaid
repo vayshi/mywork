@@ -1,0 +1,58 @@
+classDiagram
+    class AppState {
+        +db: Mutex~Connection~
+        +knowledge: Arc~RwLock~MemoFile~~
+    }
+    class ToolCall {
+        +id: String
+        +name: String
+        +arguments: String
+    }
+    class ToolSpec {
+        +name: String
+        +description: String
+        +parameters: Value
+    }
+    class AgentToolRegistry {
+        +builtin_tools() Vec~ToolSpec~
+        +dispatch(state, call) Result~String,String~
+    }
+    class KnowledgeCoreImpl {
+        +search_kb_notes_impl(...)
+        +read_kb_note_impl(...)
+        +list_kb_impl(...)
+        +create_kb_impl(...)
+        +edit_kb_impl(...)
+        +delete_kb_note_impl(state, id)
+        +rename_kb_note_impl(state, id, new_title)
+        +rename_kb_tag_impl(state, old, new, dry_run)
+    }
+    class DeletedNoteResult {
+        +id: String
+        +filename: String
+        +file_removed: bool
+    }
+    class MoveTagReport {
+        +old_tag: String
+        +new_tag: String
+        +affected_count: usize
+        +affected_ids: Vec~String~
+        +renamed_tags: Vec~(String,String)~
+        +dry_run: bool
+    }
+    class MemoService {
+        +delete_memo(id) DeletedMemo
+        +rename_memo(id, title) EditedMemo
+        +move_memo_tag_locked(nb, old, new) io::Result~MoveTagReport~
+        +list_all_memos(nb) Vec~Memo~
+    }
+    class MemoFile {
+        +index + .md files
+    }
+    AppState --> MemoFile : knowledge
+    AgentToolRegistry ..> ToolCall : dispatch(call)
+    AgentToolRegistry ..> KnowledgeCoreImpl : calls impl
+    KnowledgeCoreImpl ..> MemoService : with_service(&mut)
+    KnowledgeCoreImpl ..> DeletedNoteResult : returns
+    KnowledgeCoreImpl ..> MoveTagReport : returns
+    MemoService --> MemoFile : read/write .md

@@ -11,6 +11,7 @@
 //! - **与 personal-os.db 完全隔离**：独立 SQLite 连接（flowix 的 `index.db`），
 //!   不触碰业务表，零迁移、零冲突。
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use flowix_core::memo_file::{MemoFile, NotebookConfig};
@@ -134,6 +135,39 @@ pub struct EditedNoteResult {
     pub new_bytes: usize,
     /// 非 `dry_run` 时回填编辑后的笔记元信息（列表形态）。
     pub note: Option<KnowledgeNote>,
+}
+
+/// C 档（破坏性）：`delete_kb_note` 的结果。
+///
+/// 比 flowix `DeletedMemo` 多 `filename`（含 `.md`），便于 agent 回显被删文件名。
+#[derive(Debug, Clone, Serialize)]
+pub struct DeletedNoteResult {
+    /// 被删笔记 6 位 key。
+    pub id: String,
+    /// 被删物理文件名（含 `.md`）。
+    pub filename: String,
+    /// 物理文件是否真被移除（即便外部 `rm` 残留，resolve 命中后清 index 也记为 true）。
+    pub file_removed: bool,
+}
+
+/// C 档（批量）：`rename_kb_tag` 的结果。
+///
+/// 扩展 flowix `MoveTagReport`：补 `old_tag` / `new_tag` / `affected_ids` / `dry_run`，
+/// 供 agent 在批量改名前预览、改名后审计"哪些笔记被改了"（flowix 原报告不含受影响 id 列表）。
+#[derive(Debug, Clone, Serialize)]
+pub struct MoveTagReport {
+    /// 被改写的旧 tag 路径（已规范化）。
+    pub old_tag: String,
+    /// 改写后的新 tag 路径（已规范化）。
+    pub new_tag: String,
+    /// 受影响 memo 数量（= `affected_ids.len()`）。
+    pub affected_count: usize,
+    /// 受影响 memo 的 id 列表（只读扫描得到，改名前后不变，可复用）。
+    pub affected_ids: Vec<String>,
+    /// 去重后的 `(old, new)` tag 对（含子树 `old/x` 映射）。
+    pub renamed_tags: Vec<(String, String)>,
+    /// true=仅预览未落盘；false=已真实提交。
+    pub dry_run: bool,
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -521,29 +555,164 @@ pub fn edit_kb_impl(
     })
 }
 
-// ── C 档（破坏性/批量，T4-4 延后）：仅留签名桩，返回未实现 ──
+// ── C 档（破坏性/批量，T4-4）：真实实现 ──
 
-/// C 档（延后）：删除一篇笔记。本次里程碑不注册对应 agent 工具。
-pub fn delete_kb_impl(_state: &AppState, _id: &str) -> Result<bool, String> {
-    Err("kb delete is not yet implemented (deferred to T4-4)".to_string())
+/// 删除一篇笔记（调用 flowix `delete_memo`，内部 `resolve_memo` 认 id 或 filename）。
+///
+/// 错误：id 不存在 → `FlowixError::NotFound` → `Err(String)`。
+/// 成功：返回 `DeletedNoteResult`（`file_removed` 通常 true）。
+///
+/// 注意：`confirm` 护栏在 `agent::tools::dispatch_delete_kb_note` 层强制，impl 本身无条件删除。
+pub fn delete_kb_note_impl(state: &AppState, id: &str) -> Result<DeletedNoteResult, String> {
+    with_service(state, |svc| {
+        let deleted = svc.delete_memo(id)?;
+        let filename = deleted
+            .path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        Ok(DeletedNoteResult {
+            id: deleted.id,
+            filename,
+            file_removed: deleted.file_removed,
+        })
+    })
 }
 
-/// C 档（延后）：重命名一篇笔记（改标题 → 改 .md 文件名）。
-pub fn rename_kb_impl(
-    _state: &AppState,
-    _id: &str,
-    _new_title: &str,
+/// 重命名单篇笔记（标题 → .md 文件名，调用 flowix `rename_memo`）。
+///
+/// 前置：`new_title` 非空，否则 `Err("rename_kb_note: new_title must not be empty")`。
+/// 错误：id 不存在 → `NotFound` → `Err`。
+/// 成功：返回改名后的 `KnowledgeNote`（filename 已变，派生字段已刷新，id 不变）。
+pub fn rename_kb_note_impl(
+    state: &AppState,
+    id: &str,
+    new_title: &str,
 ) -> Result<KnowledgeNote, String> {
-    Err("kb rename is not yet implemented (deferred to T4-4)".to_string())
+    if new_title.trim().is_empty() {
+        return Err("rename_kb_note: new_title must not be empty".to_string());
+    }
+    with_service(state, |svc| {
+        let edited = svc.rename_memo(id, new_title)?;
+        let memo = edited.memo.ok_or_else(|| {
+            FlowixError::NotFound(format!("note `{id}` not returned after rename"))
+        })?;
+        Ok(KnowledgeNote::from_memo(memo))
+    })
 }
 
-/// C 档（延后）：按路径式 tag 批量重命名子树。
-pub fn rename_tag_impl(
-    _state: &AppState,
-    _old_tag: &str,
-    _new_tag: &str,
-) -> Result<(), String> {
-    Err("kb rename_tag is not yet implemented (deferred to T4-4)".to_string())
+/// 按路径式 tag 批量重命名整棵子树（调用 flowix `move_memo_tag_locked`）。
+///
+/// `dry_run=true`：只读扫描受影响 memo，返回 `MoveTagReport(dry_run=true)`，**不落盘**。
+/// `dry_run=false`：执行真实批量改写（原子写 + index 同步），返回 `MoveTagReport(dry_run=false)`。
+///
+/// 错误：
+/// - old/new 非法（规范化失败）→ `Err("rename_kb_tag: invalid ...")`；
+/// - new 已存在 → `Err("rename_kb_tag: target tag already exists: ...")`；
+/// - io 错误 → `Err(String)`（flowix `io::Result` 经 `to_string` 透传）。
+/// `old==new` → 返回空报告（no-op，成功非错误）。
+pub fn rename_kb_tag_impl(
+    state: &AppState,
+    old_tag: &str,
+    new_tag: &str,
+    dry_run: bool,
+) -> Result<MoveTagReport, String> {
+    // 规范化（与 flowix `normalize_tag_path` 同口径），便于在调用前给出友好错误。
+    let old_norm =
+        normalize_tag_path(old_tag).ok_or_else(|| format!("rename_kb_tag: invalid old_tag: `{old_tag}`"))?;
+    let new_norm =
+        normalize_tag_path(new_tag).ok_or_else(|| format!("rename_kb_tag: invalid new_tag: `{new_tag}`"))?;
+
+    // no-op：old == new，返回空报告（成功，非错误）。
+    if old_norm == new_norm {
+        return Ok(MoveTagReport {
+            old_tag: old_norm.clone(),
+            new_tag: new_norm,
+            affected_count: 0,
+            affected_ids: Vec::new(),
+            renamed_tags: Vec::new(),
+            dry_run,
+        });
+    }
+
+    // 在写锁内先只读扫描受影响 memo（id 在改名前后不变，执行前后列表一致，可复用）。
+    with_memo_file(state, |mf| {
+        let memos = mf.read_all_memos_for_notebook_id(Some(DEFAULT_NOTEBOOK_ID));
+        let prefix = format!("{old_norm}/");
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        let mut renamed_tags: Vec<(String, String)> = Vec::new();
+        let mut affected_ids: Vec<String> = Vec::new();
+        for m in &memos {
+            let mut hit = false;
+            for t in &m.tags {
+                if *t == old_norm {
+                    hit = true;
+                    if seen.insert((t.clone(), new_norm.clone())) {
+                        renamed_tags.push((t.clone(), new_norm.clone()));
+                    }
+                } else if let Some(suffix) = t.strip_prefix(&prefix) {
+                    hit = true;
+                    let nt = format!("{new_norm}/{suffix}");
+                    if seen.insert((t.clone(), nt.clone())) {
+                        renamed_tags.push((t.clone(), nt));
+                    }
+                }
+            }
+            if hit {
+                affected_ids.push(m.id.clone());
+            }
+        }
+
+        // new 已存在 → AlreadyExists Err（同时覆盖 dry_run 预览与真实提交两种情形）。
+        if memos.iter().any(|m| m.tags.iter().any(|t| *t == new_norm)) {
+            return Err(format!(
+                "rename_kb_tag: target tag already exists: `{new_norm}`"
+            ));
+        }
+
+        if dry_run {
+            return Ok(MoveTagReport {
+                old_tag: old_norm.clone(),
+                new_tag: new_norm,
+                affected_count: affected_ids.len(),
+                affected_ids,
+                renamed_tags,
+                dry_run: true,
+            });
+        }
+
+        // 真实提交：交给 flowix 原子改写（中途崩溃靠 reconcile_with_disk_bidirectional 自愈）。
+        mf.move_memo_tag_locked(Some(DEFAULT_NOTEBOOK_ID), &old_norm, &new_norm)
+            .map_err(|e| e.to_string())?;
+
+        Ok(MoveTagReport {
+            old_tag: old_norm,
+            new_tag: new_norm,
+            affected_count: affected_ids.len(),
+            affected_ids,
+            renamed_tags,
+            dry_run: false,
+        })
+    })
+}
+
+/// 规范的路径式 tag 检查（与 flowix `normalize_tag_path` 同口径）。
+///
+/// 空串 / 含 `//` / 首尾 `/` / 含空段 → `None`。
+fn normalize_tag_path(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.contains("//") {
+        return None;
+    }
+    if s.starts_with('/') || s.ends_with('/') {
+        return None;
+    }
+    for seg in s.split('/') {
+        if seg.is_empty() {
+            return None;
+        }
+    }
+    Some(s.to_string())
 }
 
 #[cfg(test)]
@@ -924,6 +1093,260 @@ mod tests {
             !note.filename.starts_with("---"),
             "filename 不应以 frontmatter 的 '---' 开头，实际: {}",
             note.filename
+        );
+    }
+
+    // ── T4-4 (C 档)：破坏性 / 批量工具 ──
+
+    /// delete_kb_note_impl：确认后物理 .md 文件消失，read 返回 NotFound，file_removed=true。
+    #[test]
+    fn delete_kb_note_impl_removes_file_and_index() {
+        let (temp, state) = kb_test_state();
+        let note = create_kb_impl(&state, "待删", "# 待删\n\n内容", &[]).unwrap();
+        let id = note.id.clone();
+        let filename = note.filename.clone();
+        let path = temp
+            .path()
+            .join("knowledge")
+            .join("vault")
+            .join(&filename);
+        assert!(path.exists(), "删除前应存在");
+
+        let result = delete_kb_note_impl(&state, &id).unwrap();
+        assert_eq!(result.id, id);
+        assert_eq!(result.filename, filename);
+        assert!(result.file_removed);
+        assert!(!path.exists(), "删除后物理文件应消失");
+
+        // index 同步：再 read 应 NotFound
+        let err = read_kb_impl(&state, &id).unwrap_err();
+        assert!(
+            err.contains("not found"),
+            "删除后 read 应 NotFound: {}",
+            err
+        );
+    }
+
+    /// delete_kb_note_impl：id 不存在 → Err(NotFound)。
+    #[test]
+    fn delete_kb_note_impl_not_found_returns_err() {
+        let (_temp, state) = kb_test_state();
+        let err = delete_kb_note_impl(&state, "zzzzzz").unwrap_err();
+        assert!(
+            err.contains("not found"),
+            "不存在的 id 应返回 NotFound: {}",
+            err
+        );
+    }
+
+    /// rename_kb_note_impl：filename 变化、id 不变、旧路径消失、派生刷新。
+    #[test]
+    fn rename_kb_note_impl_changes_filename_keeps_id() {
+        let (temp, state) = kb_test_state();
+        let note = create_kb_impl(&state, "原名A", "# 原名A\n\n内容", &[]).unwrap();
+        let id = note.id.clone();
+        let old_path = temp
+            .path()
+            .join("knowledge")
+            .join("vault")
+            .join(&note.filename);
+        assert!(old_path.exists());
+
+        let renamed = rename_kb_note_impl(&state, &id, "新标题B").unwrap();
+        assert_eq!(renamed.id, id, "id 不应改变（引用不断）");
+        assert_eq!(renamed.filename, "新标题B.md", "filename 应随标题变");
+        assert!(!old_path.exists(), "旧路径不应存在");
+        assert_ne!(renamed.filename, note.filename);
+
+        // read 仍按 id 命中，且 filename 已更新
+        let reread = read_kb_impl(&state, &id).unwrap();
+        assert_eq!(reread.filename, "新标题B.md");
+    }
+
+    /// rename_kb_note_impl：空 title → Err。
+    #[test]
+    fn rename_kb_note_impl_empty_title_errors() {
+        let (_temp, state) = kb_test_state();
+        let id = create_kb_impl(&state, "x", "# x\n\n内容", &[]).unwrap().id;
+        let err = rename_kb_note_impl(&state, &id, "   ").unwrap_err();
+        assert!(
+            err.contains("new_title must not be empty"),
+            "空 title 应报错: {}",
+            err
+        );
+    }
+
+    /// rename_kb_tag_impl：dry_run=true 仅预览不落盘，affected_ids 正确。
+    #[test]
+    fn rename_kb_tag_impl_dry_run_does_not_write() {
+        let (_temp, state) = kb_test_state();
+        let n1 = create_kb_impl(
+            &state,
+            "泰国游",
+            "# 泰国游\n\n内容",
+            &["旅行/泰国".to_string()],
+        )
+        .unwrap();
+        let n2 = create_kb_impl(
+            &state,
+            "曼谷游",
+            "# 曼谷游\n\n内容",
+            &["旅行/泰国/曼谷".to_string()],
+        )
+        .unwrap();
+        create_kb_impl(&state, "其它", "# 其它\n\n内容", &["其它".to_string()]).unwrap();
+
+        let body_before = read_kb_impl(&state, &n1.id).unwrap().body;
+
+        let report = rename_kb_tag_impl(&state, "旅行/泰国", "中国/泰国", true).unwrap();
+        assert!(report.dry_run, "dry_run 应标记为 true");
+        assert_eq!(report.old_tag, "旅行/泰国");
+        assert_eq!(report.new_tag, "中国/泰国");
+        assert_eq!(report.affected_count, 2, "应命中 2 篇（含子树）");
+        assert!(report.affected_ids.contains(&n1.id));
+        assert!(report.affected_ids.contains(&n2.id));
+        assert!(report
+            .renamed_tags
+            .contains(&("旅行/泰国".to_string(), "中国/泰国".to_string())));
+        assert!(report.renamed_tags.contains(&(
+            "旅行/泰国/曼谷".to_string(),
+            "中国/泰国/曼谷".to_string()
+        )));
+
+        // 磁盘未落盘：重读 body 仍含旧 tag
+        let body_after = read_kb_impl(&state, &n1.id).unwrap().body;
+        assert_eq!(body_before, body_after, "dry_run 不应改写磁盘");
+        assert!(
+            body_after.contains("#旅行/泰国"),
+            "dry_run 后旧 tag 字面量应仍在"
+        );
+        assert!(
+            !body_after.contains("#中国/泰国"),
+            "dry_run 后不应出现新 tag"
+        );
+    }
+
+    /// rename_kb_tag_impl：dry_run=false 真实提交，子树 tags 同步、index 同步。
+    #[test]
+    fn rename_kb_tag_impl_commits_and_syncs_index() {
+        let (_temp, state) = kb_test_state();
+        let n1 = create_kb_impl(
+            &state,
+            "泰国游",
+            "# 泰国游\n\n内容",
+            &["旅行/泰国".to_string()],
+        )
+        .unwrap();
+        let n2 = create_kb_impl(
+            &state,
+            "曼谷游",
+            "# 曼谷游\n\n内容",
+            &["旅行/泰国/曼谷".to_string()],
+        )
+        .unwrap();
+        create_kb_impl(&state, "其它", "# 其它\n\n内容", &["其它".to_string()]).unwrap();
+
+        let report = rename_kb_tag_impl(&state, "旅行/泰国", "中国/泰国", false).unwrap();
+        assert!(!report.dry_run, "提交后 dry_run 应为 false");
+        assert_eq!(report.affected_count, 2);
+
+        // n1 tag → 中国/泰国；n2 tag → 中国/泰国/曼谷；其它不变
+        let r1 = read_kb_impl(&state, &n1.id).unwrap();
+        assert!(r1.body.contains("#中国/泰国"), "n1 应含新 tag");
+        assert!(
+            !r1.body.contains("#旅行/泰国"),
+            "n1 旧 tag 应被改写"
+        );
+        let r2 = read_kb_impl(&state, &n2.id).unwrap();
+        assert!(r2.body.contains("#中国/泰国/曼谷"), "n2 子树应同步");
+
+        // index 同步：list 按新 tag 命中
+        let listed = list_kb_impl(&state, Some("中国/泰国")).unwrap();
+        assert!(
+            listed.iter().any(|n| n.id == n1.id),
+            "按新 tag 应能在 list 命中 n1"
+        );
+        assert!(
+            listed.iter().any(|n| n.id == n2.id),
+            "按新 tag 应能在 list 命中 n2"
+        );
+    }
+
+    /// rename_kb_tag_impl：old == new 返回空报告（no-op，成功非错误）。
+    #[test]
+    fn rename_kb_tag_impl_old_equals_new_is_noop() {
+        let (_temp, state) = kb_test_state();
+        create_kb_impl(
+            &state,
+            "泰国游",
+            "# 泰国游\n\n内容",
+            &["旅行/泰国".to_string()],
+        )
+        .unwrap();
+        let report = rename_kb_tag_impl(&state, "旅行/泰国", "旅行/泰国", true).unwrap();
+        assert_eq!(report.affected_count, 0);
+        assert!(report.affected_ids.is_empty());
+    }
+
+    /// rename_kb_tag_impl：new 已存在 → Err(already exists)。
+    #[test]
+    fn rename_kb_tag_impl_new_exists_errors() {
+        let (_temp, state) = kb_test_state();
+        create_kb_impl(
+            &state,
+            "泰国游",
+            "# 泰国游\n\n内容",
+            &["旅行/泰国".to_string()],
+        )
+        .unwrap();
+        create_kb_impl(
+            &state,
+            "中国游",
+            "# 中国游\n\n内容",
+            &["中国/泰国".to_string()],
+        )
+        .unwrap();
+        let err = rename_kb_tag_impl(&state, "旅行/泰国", "中国/泰国", false).unwrap_err();
+        assert!(
+            err.contains("already exists"),
+            "new 已存在应报错: {}",
+            err
+        );
+    }
+
+    /// rename_kb_note_impl：不存在的 id → Err(NotFound)（破坏性操作须明确失败而非误改）。
+    #[test]
+    fn rename_kb_note_impl_not_found_returns_err() {
+        let (_temp, state) = kb_test_state();
+        let err = rename_kb_note_impl(&state, "zzzzzz", "新标题").unwrap_err();
+        assert!(
+            err.contains("not found"),
+            "不存在的 id 应返回 NotFound: {}",
+            err
+        );
+    }
+
+    /// delete_kb_note_impl：支持以 filename（非 6 位 id）定位删除，
+    /// 验证 `resolve_memo` 的 id-or-filename 语义对破坏性操作同样成立（R1 安全别名）。
+    #[test]
+    fn delete_kb_note_impl_resolves_by_filename() {
+        let (temp, state) = kb_test_state();
+        let note = create_kb_impl(&state, "按名删", "# 按名删\n\n内容", &[]).unwrap();
+        let filename = note.filename.clone();
+        let path = temp
+            .path()
+            .join("knowledge")
+            .join("vault")
+            .join(&filename);
+        assert!(path.exists(), "删除前应存在");
+
+        // 以 filename 而非 id 调用
+        let result = delete_kb_note_impl(&state, &filename).unwrap();
+        assert_eq!(result.filename, filename);
+        assert!(result.file_removed);
+        assert!(
+            !path.exists(),
+            "以 filename 删除后物理文件应消失"
         );
     }
 }
