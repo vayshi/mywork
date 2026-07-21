@@ -1,11 +1,11 @@
 // Agent Loop 主循环。
 //
 // 流程：
-// 1. 从 settings 读取 ai_provider_config 构造 HttpProvider
+// 1. 从 settings 读取 ai_provider_config 构造 RllmProviderConfig（rllm 1.1 统一后端）
 // 2. 组装 system prompt（用户画像 + kb 检索 user_msg + skills 摘要）
 // 3. 加载历史消息（从 DB，U5 实现后启用）
 // 4. Agent Loop：
-//    a. HttpProvider.chat(messages, system, tools, on_delta)
+//    a. RllmProvider.chat(messages, system, tools, on_delta)
 //    b. emit('chat-stream', text_delta) 实时输出
 //    c. 累积 tool_calls
 //    d. 若无 tool_call → 追加 assistant 消息后 break
@@ -15,7 +15,7 @@
 //    h. max_iterations 检查
 // 5. 若 HTTP 不可用，回退到 CLI Provider 单次 execute
 
-use crate::adapter::{first_available_provider, HttpProtocol, HttpProvider, HttpProviderConfig};
+use crate::adapter::{first_available_provider, RllmProvider, RllmProviderConfig};
 use crate::agent::tools;
 use crate::agent::types::{Message, StreamEvent};
 use crate::commands::knowledge::search_kb_impl;
@@ -26,8 +26,8 @@ use tauri::{AppHandle, Emitter, Manager};
 /// Agent Loop 最大迭代次数（防止死循环）。
 const MAX_ITERATIONS: usize = 8;
 
-/// settings 表中存储 provider 配置的 key。
-const PROVIDER_CONFIG_KEY: &str = "ai_provider_config";
+/// settings 表中存储飞书应用配置的 key（与 tools.rs、commands/system.rs 保持一致）。
+const FEISHU_CONFIG_KEY: &str = "feishu_app_config";
 
 /// Agent Loop 入口。
 ///
@@ -48,57 +48,40 @@ pub async fn run(app: &AppHandle, user_msg: &str) -> Result<(), String> {
     }
 }
 
-/// 从 settings 表读取 HTTP Provider 配置。
+/// 从 settings 表读取 HTTP Provider 配置。委托 `agent::read_http_config` 共享实现。
 ///
 /// 返回 None 的情况：
 /// - 无 ai_provider_config 记录
 /// - api_key 或 model 为空
 /// - protocol 字段无法识别
-fn read_http_config(state: &AppState) -> Option<HttpProviderConfig> {
-    let db = state.db.lock().ok()?;
+fn read_http_config(state: &AppState) -> Option<RllmProviderConfig> {
+    crate::agent::read_http_config(state)
+}
+
+/// 从 settings 表读取飞书配置是否有效（app_id + app_secret 均非空）。
+///
+/// 用于决定 Agent Loop 是否注册 3 个飞书工具。
+/// 读取或解析失败时返回 false（保守策略：不注册飞书工具，避免 Agent 调用必然失败的工具）。
+fn read_feishu_enabled(state: &AppState) -> bool {
+    let db = match state.db.lock() {
+        Ok(db) => db,
+        Err(_) => return false,
+    };
     let json: String = db
         .query_row(
             "SELECT value FROM settings WHERE key=?1",
-            params![PROVIDER_CONFIG_KEY],
+            params![FEISHU_CONFIG_KEY],
             |r| r.get(0),
         )
         .unwrap_or_default();
     if json.is_empty() {
-        return None;
+        return false;
     }
-    #[derive(serde::Deserialize)]
-    struct RawConfig {
-        provider: String,
-        api_key: String,
-        model: String,
-        base_url: String,
-    }
-    let raw: RawConfig = serde_json::from_str(&json).ok()?;
-    if raw.api_key.is_empty() || raw.model.is_empty() {
-        return None;
-    }
-    // 通过 provider id 查找 preset 获取 protocol
-    let protocol = crate::adapter::list_provider_presets()
-        .into_iter()
-        .find(|p| p.id == raw.provider)
-        .and_then(|p| HttpProtocol::from_str(&p.protocol))?;
-    let base_url = if raw.base_url.is_empty() {
-        // 用 preset 的默认 base_url
-        crate::adapter::list_provider_presets()
-            .into_iter()
-            .find(|p| p.id == raw.provider)
-            .map(|p| p.base_url)
-            .unwrap_or_default()
-    } else {
-        raw.base_url
+    let cfg: crate::adapter::feishu::FeishuConfig = match serde_json::from_str(&json) {
+        Ok(c) => c,
+        Err(_) => return false,
     };
-    Some(HttpProviderConfig {
-        provider_id: raw.provider,
-        protocol,
-        api_key: raw.api_key,
-        model: raw.model,
-        base_url,
-    })
+    cfg.is_valid()
 }
 
 /// 加载历史消息的最大条数（避免上下文爆炸）。
@@ -108,15 +91,16 @@ const MAX_HISTORY_MESSAGES: i64 = 50;
 async fn run_agent_loop(
     app: &AppHandle,
     state: &AppState,
-    cfg: &HttpProviderConfig,
+    cfg: &RllmProviderConfig,
     user_msg: &str,
 ) -> Result<(), String> {
-    let provider = HttpProvider::new(cfg.clone())?;
-    let display_name = format!("{} ({})", cfg.provider_id, cfg.model);
-
-    // 1. 组装 system prompt
+    // 1. 组装 system prompt（rllm 在构建期注入 system，故必须先于 Provider 构造）
     let kb_hits = search_kb_impl(state, user_msg.to_string(), Some(5)).unwrap_or_default();
     let system = build_system_prompt(&kb_hits);
+
+    // T2：用 rllm 统一 Provider 替换自研 HttpProvider；system 在构建期注入。
+    let provider = RllmProvider::new(cfg.clone(), Some(system.clone()))?;
+    let display_name = format!("{} ({})", cfg.provider_id, cfg.model);
 
     // 2. 加载历史消息 + 追加当前 user 消息
     // 单次加载历史消息，避免重复查询带来的 race condition（R5）
@@ -134,7 +118,20 @@ async fn run_agent_loop(
     emit_text(app, &format!("Thinking ({}...)", display_name)).await?;
 
     // 4. Agent Loop
-    let tools_spec = tools::list_tools();
+    // U2：合并内置工具 + 已连接 MCP Server 的工具。
+    // U4：飞书配置有效时额外追加 3 个飞书工具（feishu_send_message / list_approvals / read_doc）。
+    // 采用"先 clone connections 释放 std::sync::Mutex 锁，再 await"模式，
+    // 避免 MutexGuard 跨 await 导致 future 非 Send（参考 mcp.rs::auto_connect_from_config）。
+    let tools_spec = {
+        let connections = state
+            .mcp_manager
+            .lock()
+            .map_err(|e| e.to_string())?
+            .connections();
+        // 读取飞书配置，判断是否注册飞书工具（与 list_tools 内部判断保持一致）
+        let feishu_enabled = read_feishu_enabled(state);
+        tools::list_tools_from_connections(&connections, feishu_enabled).await
+    };
     let mut iter = 0;
     loop {
         iter += 1;
@@ -292,21 +289,15 @@ fn build_system_prompt(kb_hits: &[crate::commands::knowledge::KbHit]) -> String 
     prompt
 }
 
-/// 流式输出文本到前端（逐行 emit，带小延迟以便 UI 渲染）。
+/// 流式输出文本到前端。委托 `agent::emit_text` 共享实现（消除与 commands::chat 的重复）。
 async fn emit_text(app: &AppHandle, text: &str) -> Result<(), String> {
-    for line in text.lines() {
-        app.emit("chat-stream", line.to_string()).map_err(|e| {
-            log::error!("[agent] emit_text failed: error={}", e);
-            e.to_string()
-        })?;
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    Ok(())
+    crate::agent::emit_text(app, text, "agent").await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::RllmProtocol;
     use crate::commands::knowledge::KbHit;
     use crate::db::{init_database, AppState};
     use rusqlite::Connection;
@@ -322,6 +313,13 @@ mod tests {
             sentinel_dirty: std::sync::Arc::new(AtomicBool::new(false)),
             sentinel_notify: std::sync::Arc::new(Notify::new()),
             sentinel_enabled: std::sync::Arc::new(AtomicBool::new(false)),
+            mcp_manager: std::sync::Arc::new(std::sync::Mutex::new(
+                crate::agent::mcp::McpServerManager::new(),
+            )),
+            feishu_client: std::sync::Arc::new(tokio::sync::Mutex::new(
+                crate::adapter::feishu::FeishuClient::new().unwrap(),
+            )),
+            knowledge: crate::db::mock_knowledge(),
         }
     }
 
@@ -379,7 +377,7 @@ mod tests {
         assert_eq!(cfg.provider_id, "openai");
         assert_eq!(cfg.api_key, "sk-test");
         assert_eq!(cfg.model, "gpt-5.5");
-        assert_eq!(cfg.protocol, HttpProtocol::Openai);
+        assert_eq!(cfg.protocol, RllmProtocol::OpenAICompatible);
         // base_url 为空时应回退到 preset 默认值
         assert!(!cfg.base_url.is_empty());
     }

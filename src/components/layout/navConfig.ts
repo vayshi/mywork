@@ -13,6 +13,7 @@ const navItems: NavItemData[] = [
   { id: 'writing',    label: '4. 写作室' },
   { id: 'online-docs',label: '5. 在线文档' },
   { id: 'review',     label: '6. 每日复盘' },
+  { id: 'knowledge',  label: '7. 知识笔记' },
   { id: 'settings',   label: '环境设置' },
 ];
 

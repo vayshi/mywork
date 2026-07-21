@@ -13,6 +13,7 @@ pub mod chat;
 pub mod concierge;
 pub mod dashboard;
 pub mod knowledge;
+pub mod mcp;
 pub mod memory;
 pub mod plan;
 pub mod projects;

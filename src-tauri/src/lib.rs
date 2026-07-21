@@ -5,11 +5,12 @@ mod db;
 mod fs;
 mod logger;
 mod wiki;
+mod knowledge_core;
 
 use db::AppState;
 use log::LevelFilter;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tauri::Manager;
 use tokio::sync::Notify;
 
@@ -75,15 +76,53 @@ pub fn run() {
                 .map(|v| v == "true" || v == "1")
                 .unwrap_or(false);
 
+            // ── flowix-core 知识库（T1）：Markdown 真源 + 可重建 index.db ──
+            let knowledge_dir = app_dir.join("knowledge");
+            if let Err(e) = std::fs::create_dir_all(&knowledge_dir) {
+                log::error!(
+                    "[boot] cannot create knowledge dir {}: {}",
+                    knowledge_dir.display(),
+                    e
+                );
+            }
+            let mut kb_memo_file = flowix_core::memo_file::MemoFile::new(knowledge_dir.clone());
+            if let Err(e) =
+                crate::knowledge_core::ensure_default_notebook(&knowledge_dir, &kb_memo_file)
+            {
+                log::error!("[boot] ensure default knowledge notebook failed: {}", e);
+            }
+            kb_memo_file.set_current_notebook(Some(
+                crate::knowledge_core::DEFAULT_NOTEBOOK_ID.to_string(),
+            ));
+            let knowledge = Arc::new(RwLock::new(kb_memo_file));
+
             app.manage(AppState {
                 db: std::sync::Mutex::new(conn),
                 sentinel_dirty: Arc::new(AtomicBool::new(false)),
                 sentinel_notify: Arc::new(Notify::new()),
                 sentinel_enabled: Arc::new(AtomicBool::new(sentinel_on)),
+                mcp_manager: Arc::new(std::sync::Mutex::new(
+                    agent::mcp::McpServerManager::new(),
+                )),
+                // 飞书 Client：构造时仅创建 reqwest::Client（30s 超时），不发任何网络请求。
+                // 使用 tokio::sync::Mutex 允许 dispatch 跨 await 持有锁（FeishuClient 方法均为 async）。
+                feishu_client: Arc::new(tokio::sync::Mutex::new(
+                    adapter::feishu::FeishuClient::new().map_err(|e| {
+                        let msg = format!("FeishuClient init failed: {}", e);
+                        log::error!("[boot] {}", msg);
+                        msg
+                    })?,
+                )),
+                knowledge,
             });
 
             agent::sentinel::start_sentinel_watcher(app.handle().clone());
             app.state::<AppState>().mark_sentinel_dirty();
+
+            // 启动 Dream 记忆整合引擎后台 watcher（U5）。
+            // 默认 dream_enabled=false，watcher 会持续 tick 但跳过实际整合，
+            // 用户开启后立即生效（每 tick 重新读 DB 配置）。
+            agent::dream::start_dream_watcher(app.handle().clone());
 
             {
                 let h = app.handle().clone();
@@ -92,6 +131,16 @@ pub fn run() {
                     if let Err(e) = crate::commands::knowledge::rebuild_kb_index_impl(&st) {
                         log::warn!("[boot] KB rebuild failed: {}", e);
                     }
+                });
+            }
+
+            // 启动时从 settings 读取 mcp_servers_config 并自动重连已配置的 server。
+            // 失败时仅记录日志，不阻塞应用启动。
+            {
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let st = h.state::<AppState>();
+                    agent::mcp::auto_connect_from_config(&st).await;
                 });
             }
 
@@ -215,6 +264,9 @@ pub fn run() {
             commands::system::get_provider_config,
             commands::system::set_provider_config,
             commands::system::test_provider_connection,
+            commands::system::get_feishu_config,
+            commands::system::set_feishu_config,
+            commands::system::test_feishu_connection,
             commands::system::get_log_file_path,
             commands::chat::chat_execute,
             commands::chat::list_chat_messages,
@@ -223,6 +275,12 @@ pub fn run() {
             commands::concierge::create_project_from_plan,
             commands::knowledge::rebuild_kb_index,
             commands::knowledge::search_kb,
+            knowledge_core::create_knowledge_note,
+            knowledge_core::read_knowledge_note,
+            knowledge_core::update_knowledge_note,
+            knowledge_core::delete_knowledge_note,
+            knowledge_core::rebuild_knowledge_index,
+            knowledge_core::search_knowledge,
             fs::read_directory_tree,
             fs::read_text_file,
             fs::write_text_file,
@@ -237,6 +295,18 @@ pub fn run() {
             agent::sentinel::set_sentinel_enabled,
             agent::sentinel::get_sentinel_report,
             agent::sentinel::apply_sentinel_suggestion,
+            agent::dream::trigger_dream,
+            agent::dream::get_dream_status,
+            agent::dream::get_dream_config,
+            agent::dream::set_dream_config,
+            commands::mcp::mcp_list_servers,
+            commands::mcp::mcp_start_server,
+            commands::mcp::mcp_stop_server,
+            commands::mcp::mcp_get_tools,
+            commands::mcp::mcp_call_tool,
+            commands::mcp::mcp_get_config,
+            commands::mcp::mcp_set_config,
+            commands::mcp::mcp_remove_server,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Personal OS");

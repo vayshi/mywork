@@ -18,18 +18,72 @@ pub struct KbHit {
     pub project_id: Option<String>,
 }
 
+// ═══════ 增量索引辅助函数 ═══════
+
+/// 增量更新知识库索引条目（先删后插，保证幂等）。
+/// FTS5 内部内容表无 UPDATE 语义，使用 DELETE + INSERT 替代。
+/// 写入失败仅记录日志，不中断业务流程（FTS 为辅助索引，允许最终一致性）。
+pub fn upsert_kb_entry(
+    conn: &rusqlite::Connection,
+    source_type: &str,
+    source_id: &str,
+    title: &str,
+    body: &str,
+    project_id: Option<&str>,
+) {
+    if let Err(e) = conn.execute(
+        "DELETE FROM kb_fts WHERE source_type=?1 AND source_id=?2",
+        params![source_type, source_id],
+    ) {
+        log::warn!(
+            "[knowledge] upsert_kb_entry delete failed: type={} id={} error={}",
+            source_type,
+            source_id,
+            e
+        );
+    }
+    if let Err(e) = conn.execute(
+        "INSERT INTO kb_fts(source_type, source_id, title, body, project_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![source_type, source_id, title, body, project_id],
+    ) {
+        log::warn!("[knowledge] upsert_kb_entry insert failed: type={} id={} error={}", source_type, source_id, e);
+    }
+}
+
+/// 从知识库索引中删除指定条目。
+/// 删除失败仅记录日志，不中断业务流程。
+pub fn delete_kb_entry(conn: &rusqlite::Connection, source_type: &str, source_id: &str) {
+    if let Err(e) = conn.execute(
+        "DELETE FROM kb_fts WHERE source_type=?1 AND source_id=?2",
+        params![source_type, source_id],
+    ) {
+        log::warn!(
+            "[knowledge] delete_kb_entry failed: type={} id={} error={}",
+            source_type,
+            source_id,
+            e
+        );
+    }
+}
+
 /// 全量重建 kb_fts 索引（先清空再按 8 类来源 INSERT）。
 /// 供启动预热与手动按钮共用；返回写入行数，幂等。
 pub fn rebuild_kb_index_impl(state: &AppState) -> Result<usize, String> {
+    let start = std::time::Instant::now();
     log::info!("[knowledge] rebuild_kb_index: start");
     let mut conn = state.db.lock().map_err(|e| {
-        log::error!("[knowledge] rebuild_kb_index db lock failed: error={}", e);
+        log::error!(
+            "[knowledge] rebuild_kb_index db lock failed: duration_ms={} error={}",
+            start.elapsed().as_millis(),
+            e
+        );
         e.to_string()
     })?;
     // 用事务包裹 DELETE + 8 条 INSERT，保证原子性：中途失败时 Transaction drop 自动回滚
     let tx = conn.transaction().map_err(|e| {
         log::error!(
-            "[knowledge] rebuild_kb_index transaction begin failed: error={}",
+            "[knowledge] rebuild_kb_index transaction begin failed: duration_ms={} error={}",
+            start.elapsed().as_millis(),
             e
         );
         e.to_string()
@@ -38,7 +92,8 @@ pub fn rebuild_kb_index_impl(state: &AppState) -> Result<usize, String> {
     // 'delete-all' 语法仅适用于 contentless/external content 表，故用标准 DELETE。
     tx.execute("DELETE FROM kb_fts", []).map_err(|e| {
         log::error!(
-            "[knowledge] rebuild_kb_index delete kb_fts failed: error={}",
+            "[knowledge] rebuild_kb_index delete kb_fts failed: duration_ms={} error={}",
+            start.elapsed().as_millis(),
             e
         );
         e.to_string()
@@ -51,7 +106,7 @@ pub fn rebuild_kb_index_impl(state: &AppState) -> Result<usize, String> {
             [],
         )
         .map_err(|e| {
-            log::error!("[knowledge] rebuild_kb_index insert projects failed: error={}", e);
+            log::error!("[knowledge] rebuild_kb_index insert projects failed: duration_ms={} error={}", start.elapsed().as_millis(), e);
             e.to_string()
         })?
         + tx
@@ -106,7 +161,7 @@ pub fn rebuild_kb_index_impl(state: &AppState) -> Result<usize, String> {
                 [],
             )
             .map_err(|e| {
-                log::error!("[knowledge] rebuild_kb_index insert bookmarks failed: error={}", e);
+                log::error!("[knowledge] rebuild_kb_index insert bookmarks failed: duration_ms={} error={}", start.elapsed().as_millis(), e);
                 e.to_string()
             })?
     // learnings：索引 title + content
@@ -119,7 +174,7 @@ pub fn rebuild_kb_index_impl(state: &AppState) -> Result<usize, String> {
             [],
         )
         .map_err(|e| {
-            log::error!("[knowledge] rebuild_kb_index insert learnings failed: error={}", e);
+            log::error!("[knowledge] rebuild_kb_index insert learnings failed: duration_ms={} error={}", start.elapsed().as_millis(), e);
             e.to_string()
         })?
     // decisions：索引 title + rationale
@@ -150,9 +205,18 @@ pub fn rebuild_kb_index_impl(state: &AppState) -> Result<usize, String> {
         })?;
 
     tx.commit().map_err(|e| {
-        log::error!("[knowledge] rebuild_kb_index commit failed: error={}", e);
+        log::error!(
+            "[knowledge] rebuild_kb_index commit failed: duration_ms={} error={}",
+            start.elapsed().as_millis(),
+            e
+        );
         e.to_string()
     })?;
+    log::info!(
+        "[knowledge] rebuild_kb_index: done duration_ms={} rows={}",
+        start.elapsed().as_millis(),
+        count
+    );
     Ok(count)
 }
 
@@ -174,10 +238,13 @@ pub fn search_kb_impl(
     if query.trim().is_empty() {
         return Ok(Vec::new());
     }
+    let start = std::time::Instant::now();
+    log::info!("[knowledge] search_kb: start query={}", query);
     let safe = format!("\"{}\"", query.replace(['"', '\\'], ""));
     let conn = state.db.lock().map_err(|e| {
         log::error!(
-            "[knowledge] search_kb db lock failed: query={} error={}",
+            "[knowledge] search_kb db lock failed: duration_ms={} query={} error={}",
+            start.elapsed().as_millis(),
             query,
             e
         );
@@ -195,7 +262,8 @@ pub fn search_kb_impl(
             )
             .map_err(|e| {
                 log::error!(
-                    "[knowledge] search_kb prepare fts failed: query={} error={}",
+                    "[knowledge] search_kb prepare fts failed: duration_ms={} query={} error={}",
+                    start.elapsed().as_millis(),
                     query,
                     e
                 );
@@ -213,7 +281,8 @@ pub fn search_kb_impl(
             })
             .map_err(|e| {
                 log::error!(
-                    "[knowledge] search_kb query fts failed: query={} error={}",
+                    "[knowledge] search_kb query fts failed: duration_ms={} query={} error={}",
+                    start.elapsed().as_millis(),
                     query,
                     e
                 );
@@ -223,7 +292,8 @@ pub fn search_kb_impl(
         for row in rows {
             v.push(row.map_err(|e| {
                 log::error!(
-                    "[knowledge] search_kb fts row failed: query={} error={}",
+                    "[knowledge] search_kb fts row failed: duration_ms={} query={} error={}",
+                    start.elapsed().as_millis(),
                     query,
                     e
                 );
@@ -638,6 +708,12 @@ pub fn search_kb_impl(
     }
 
     hits.truncate(lim as usize);
+    log::info!(
+        "[knowledge] search_kb: done duration_ms={} query={} hits={}",
+        start.elapsed().as_millis(),
+        query,
+        hits.len()
+    );
     Ok(hits)
 }
 
@@ -698,6 +774,13 @@ mod tests {
             sentinel_dirty: Arc::new(AtomicBool::new(false)),
             sentinel_notify: Arc::new(Notify::new()),
             sentinel_enabled: Arc::new(AtomicBool::new(false)),
+            mcp_manager: Arc::new(Mutex::new(
+                crate::agent::mcp::McpServerManager::new(),
+            )),
+            feishu_client: Arc::new(tokio::sync::Mutex::new(
+                crate::adapter::feishu::FeishuClient::new().unwrap(),
+            )),
+            knowledge: crate::db::mock_knowledge(),
         }
     }
 
@@ -874,5 +957,124 @@ mod tests {
         assert!(hits.is_empty(), "空查询应直接返回空，不扫描全表");
         let hits2 = search_kb_impl(&state, "   ".to_string(), None).unwrap();
         assert!(hits2.is_empty(), "纯空白查询应返回空");
+    }
+
+    #[test]
+    fn test_incremental_upsert_makes_entry_searchable_without_rebuild() {
+        let state = test_state();
+        {
+            let db = state.db.lock().unwrap();
+            upsert_kb_entry(
+                &db,
+                "project",
+                "p-inc",
+                "增量索引测试项目",
+                "验证无需全量重建即可检索",
+                Some("p-inc"),
+            );
+        }
+        let hits = search_kb_impl(&state, "增量索引".to_string(), None).unwrap();
+        assert!(
+            hits.iter()
+                .any(|h| h.source_id == "p-inc" && h.source_type == "project"),
+            "增量 upsert 后应无需 rebuild 即可检索到，实际 {:?}",
+            hits
+        );
+    }
+
+    #[test]
+    fn test_incremental_upsert_is_idempotent() {
+        let state = test_state();
+        {
+            let db = state.db.lock().unwrap();
+            upsert_kb_entry(&db, "skill", "s-dup", "幂等测试技能", "内容一致", None);
+            upsert_kb_entry(&db, "skill", "s-dup", "幂等测试技能", "内容一致", None);
+        }
+        let hits = search_kb_impl(&state, "幂等测试".to_string(), None).unwrap();
+        let count = hits.iter().filter(|h| h.source_id == "s-dup").count();
+        assert_eq!(count, 1, "重复 upsert 不应产生重复条目，实际 {}", count);
+    }
+
+    #[test]
+    fn test_incremental_upsert_reflects_updated_content() {
+        let state = test_state();
+        {
+            let db = state.db.lock().unwrap();
+            upsert_kb_entry(&db, "learning", "l-upd", "原始标题", "旧内容关键词", None);
+            // 模拟更新：先删后插（upsert 内部已实现）
+            upsert_kb_entry(&db, "learning", "l-upd", "更新后标题", "新内容关键词", None);
+        }
+        // 旧关键词不应再命中（因为 FTS 只索引最新内容）
+        let old_hits = search_kb_impl(&state, "旧内容".to_string(), None).unwrap();
+        assert!(
+            !old_hits.iter().any(|h| h.source_id == "l-upd"),
+            "更新后旧内容不应再被索引"
+        );
+        // 新关键词应命中
+        let new_hits = search_kb_impl(&state, "新内容".to_string(), None).unwrap();
+        assert!(
+            new_hits
+                .iter()
+                .any(|h| h.source_id == "l-upd" && h.title == "更新后标题"),
+            "更新后新内容应可检索，实际 {:?}",
+            new_hits
+        );
+    }
+
+    #[test]
+    fn test_incremental_delete_removes_entry() {
+        let state = test_state();
+        {
+            let db = state.db.lock().unwrap();
+            upsert_kb_entry(&db, "decision", "d-del", "待删除决策", "决策内容", None);
+        }
+        // 确认初始可检索
+        let before = search_kb_impl(&state, "待删除".to_string(), None).unwrap();
+        assert!(
+            before.iter().any(|h| h.source_id == "d-del"),
+            "删除前应可检索"
+        );
+        // 删除后不可检索
+        {
+            let db = state.db.lock().unwrap();
+            delete_kb_entry(&db, "decision", "d-del");
+        }
+        let after = search_kb_impl(&state, "待删除".to_string(), None).unwrap();
+        assert!(
+            !after.iter().any(|h| h.source_id == "d-del"),
+            "删除后不应再被检索，实际 {:?}",
+            after
+        );
+    }
+
+    #[test]
+    fn test_incremental_and_rebuild_are_consistent() {
+        let state = test_state();
+        // 先用增量方式写入
+        {
+            let db = state.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO learnings (id, title, content, tags, created_at, updated_at) VALUES ('l1', '一致性验证', '增量与全量重建结果应一致', '[]', '2025-01-01', '2025-01-01')",
+                [],
+            ).unwrap();
+            upsert_kb_entry(
+                &db,
+                "learning",
+                "l1",
+                "一致性验证",
+                "一致性验证\n增量与全量重建结果应一致",
+                None,
+            );
+        }
+        let inc_hits = search_kb_impl(&state, "一致性".to_string(), None).unwrap();
+        assert!(!inc_hits.is_empty(), "增量索引应可检索");
+        // 全量重建后结果不变
+        rebuild_kb_index_impl(&state).unwrap();
+        let rebuild_hits = search_kb_impl(&state, "一致性".to_string(), None).unwrap();
+        assert_eq!(
+            inc_hits.len(),
+            rebuild_hits.len(),
+            "增量与全量重建结果行数应一致"
+        );
     }
 }

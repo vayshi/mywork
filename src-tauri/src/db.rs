@@ -1,6 +1,9 @@
+use crate::adapter::feishu::FeishuClient;
+use crate::agent::mcp::McpServerManager;
+use flowix_core::memo_file::MemoFile;
 use rusqlite::Connection;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::Notify;
 
 pub struct AppState {
@@ -12,6 +15,19 @@ pub struct AppState {
     /// 哨兵总开关：由用户手动控制。关闭时 `mark_sentinel_dirty` 直接跳过（不置脏、不唤醒），
     /// 确保关闭后零后台活动；默认关闭，避免盲目扫描。
     pub sentinel_enabled: Arc<AtomicBool>,
+    /// MCP Server 管理器：跨命令复用的长连接（stdio 子进程 / SSE 长连接）。
+    /// std::sync::Mutex 仅短暂持有以读写 HashMap（同步快操作）；
+    /// 实际 async RPC 通过内部 tokio::sync::Mutex 进行。
+    pub mcp_manager: Arc<Mutex<McpServerManager>>,
+    /// 飞书 API Client：跨命令复用，持有 app_access_token 缓存。
+    /// 使用 tokio::sync::Mutex 允许 lock().await 跨 await 持有
+    /// （FeishuClient 的 send_message/list_approvals/read_doc 均为 async 方法，
+    /// 调用期间需持续持有 &mut self 以更新 token 缓存）。
+    pub feishu_client: Arc<tokio::sync::Mutex<FeishuClient>>,
+    /// flowix-core 知识库存储（T1）：Markdown 为唯一真源，index.db 可重建。
+    /// 与 personal-os.db 完全独立，零冲突、零迁移。写路径短暂持有 std RwLock
+    /// 写锁（flowix 内部再走 fs2 跨进程文件锁串行化），命令层不外泄锁。
+    pub knowledge: Arc<RwLock<MemoFile>>,
 }
 
 impl AppState {
@@ -192,6 +208,13 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
         INSERT OR IGNORE INTO settings (key, value) VALUES ('skills_root', '');
         INSERT OR IGNORE INTO settings (key, value) VALUES ('review_root', '');
         INSERT OR IGNORE INTO settings (key, value) VALUES ('writing_root', '');
+        INSERT OR IGNORE INTO settings (key, value) VALUES ('mcp_servers_config', '[]');
+        INSERT OR IGNORE INTO settings (key, value) VALUES ('feishu_app_config', '{\"app_id\":null,\"app_secret\":null,\"encrypt_key\":null,\"verification_token\":null}');
+        -- ── Dream 记忆整合引擎默认配置（U5）──
+        INSERT OR IGNORE INTO settings (key, value) VALUES ('dream_enabled', 'false');
+        INSERT OR IGNORE INTO settings (key, value) VALUES ('dream_interval_hours', '6');
+        INSERT OR IGNORE INTO settings (key, value) VALUES ('dream_last_seq', '0');
+        INSERT OR IGNORE INTO settings (key, value) VALUES ('dream_last_run_at', 'null');
 
         CREATE INDEX IF NOT EXISTS idx_task_subs_main_id ON task_subs(main_id);
         CREATE INDEX IF NOT EXISTS idx_task_subs_due_date ON task_subs(due_date);
@@ -569,6 +592,15 @@ fn add_column_if_missing(
         )?;
     }
     Ok(())
+}
+
+/// 测试用：构造一个指向唯一临时目录的 `knowledge` 状态（不触碰业务库）。
+#[cfg(test)]
+pub fn mock_knowledge() -> Arc<RwLock<MemoFile>> {
+    use flowix_core::memo_file::MemoFile;
+    let dir = std::env::temp_dir().join(format!("po_kb_test_{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&dir);
+    Arc::new(RwLock::new(MemoFile::new(dir)))
 }
 
 #[cfg(test)]

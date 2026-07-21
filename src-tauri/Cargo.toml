@@ -28,3 +28,16 @@ open = "5"
 log = "0.4"
 env_logger = "0.11"
 regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+futures-util = "0.3"
+rmcp = { version = "2.2", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+
+# flowix-core：vendored 知识存储核心（Markdown 真值 + 可重建 index.db）。零 Tauri 依赖。
+# 以 path 依赖接入（本仓库无根 workspace；保持 src-tauri 为独立 crate，避免影响既有 tauri build）。
+flowix-core = { path = "flowix-core" }
+
+# T2：统一 LLM 适配层，替换自研 adapter/http.rs。rllm 抹平各后端协议差异。
+rllm = "1.1"
+
+[dev-dependencies]
+tempfile = "3"

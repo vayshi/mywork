@@ -9,6 +9,7 @@ import type {
   KanbanCard,
   Skill,
   SkillCategory,
+  Sop,
   Bookmark,
   FsEntry,
   DashboardSection,
@@ -27,6 +28,7 @@ import type {
   CompletionTrendPoint,
   HealthScore,
   RiskFinding,
+  SentinelReport,
   AgentPermission,
   ConciergePlan,
   PlanSelection,
@@ -37,6 +39,18 @@ import type {
   WikiIndex,
   IngestResult,
   LintResult,
+  ProjectRecentSub,
+  McpServerConfig,
+  McpServerStatus,
+  McpToolSpec,
+  FeishuConfig,
+  DreamConfig,
+  DreamStatus,
+  KnowledgeNote,
+  KnowledgeNoteContent,
+  KnowledgeSearchResult,
+  KnowledgeRebuildReport,
+  KnowledgeNoteListItem,
 } from '@/types';
 
 /**
@@ -177,7 +191,30 @@ export const moveSkillCategory = (skillId: string, newCategoryId: string, newSor
   safeInvoke<void>('move_skill_category', { skillId, newCategoryId, newSortOrder });
 export const reorderSkillCategories = (ids: string[]) =>
   safeInvoke<void>('reorder_skill_categories', { ids });
+export const reorderSkillsInCategory = (categoryId: string, skillIds: string[]) =>
+  safeInvoke<void>('reorder_skills_in_category', { categoryId, skillIds });
 export const debugSkillsState = () => safeInvoke<string>('debug_skills_state');
+
+// ── SOPs ──
+export const getSops = () => safeInvoke<Sop[]>('get_sops');
+export const getSop = (id: string) => safeInvoke<Sop>('get_sop', { id });
+export const createSop = (payload: {
+  skillId?: string;
+  title: string;
+  content: string;
+  source: 'manual' | 'ai_decomposed';
+}) =>
+  safeInvoke<Sop>('create_sop', {
+    skill_id: payload.skillId ?? null,
+    title: payload.title,
+    content: payload.content,
+    source: payload.source,
+  });
+export const updateSop = (id: string, payload: { title?: string; content?: string }) =>
+  safeInvoke<void>('update_sop', { id, title: payload.title, content: payload.content });
+export const deleteSop = (id: string) => safeInvoke<void>('delete_sop', { id });
+export const generateSopFromSkill = (skillId: string) =>
+  safeInvoke<Sop>('generate_sop_from_skill', { skillId });
 
 // ═════════════════════════════════════════════════════
 // BOOKMARKS
@@ -286,6 +323,25 @@ export const testProviderConnection = (config: ProviderConfig) =>
 // ═════════════════════════════════════════════════════
 
 export const chatExecute = (message: string) => safeInvoke<void>('chat_execute', { message });
+
+/** 加载最近 N 条对话历史（默认 100，按时间升序返回）。 */
+export const listChatMessages = (limit?: number) =>
+  safeInvoke<ChatMessageRecord[]>('list_chat_messages', limit ? { limit } : {});
+
+/** 清空所有对话历史。 */
+export const clearChatMessages = () => safeInvoke<void>('clear_chat_messages');
+
+/** 后端返回的对话历史记录结构。 */
+export interface ChatMessageRecord {
+  id: string;
+  role: string;
+  content: string;
+  tool_calls: string;
+  tool_call_id: string;
+  tool_name: string;
+  seq: number;
+  created_at: string;
+}
 
 // ═══════════════════════════════════════
 // CONCIERGE & KNOWLEDGE (P1 AI 原生最小闭环)
@@ -440,6 +496,7 @@ export const createDashboardCard = (
   cardType: DashboardCardType,
   content: string,
   sourceTaskId?: string,
+  sourceProjectId?: string,
   gcol?: number,
   grow?: number,
 ) =>
@@ -448,6 +505,7 @@ export const createDashboardCard = (
     cardType,
     content,
     sourceTaskId,
+    sourceProjectId,
     gcol,
     grow,
   });
@@ -457,6 +515,7 @@ export const updateDashboardCard = (
     cardType?: DashboardCardType;
     content?: string;
     sourceTaskId?: string;
+    sourceProjectId?: string;
     gcol?: number;
     grow?: number;
   },
@@ -466,9 +525,12 @@ export const updateDashboardCard = (
     cardType: payload.cardType,
     content: payload.content,
     sourceTaskId: payload.sourceTaskId,
+    sourceProjectId: payload.sourceProjectId,
     gcol: payload.gcol,
     grow: payload.grow,
   });
+export const getProjectRecentSubs = (projectId: string, days?: number) =>
+  safeInvoke<ProjectRecentSub[]>('get_project_recent_subs', { projectId, days });
 export const deleteDashboardCard = (id: string) =>
   safeInvoke<void>('delete_dashboard_card', { id });
 export const reorderDashboardCards = (ids: string[]) =>
@@ -561,6 +623,7 @@ export const getDueSubs = (view: 'today' | 'overdue') =>
 
 export const getHealthScores = () => safeInvoke<HealthScore[]>('get_health_scores');
 export const getRiskFindings = () => safeInvoke<RiskFinding[]>('get_risk_findings');
+export const getSentinelReport = () => safeInvoke<SentinelReport>('get_sentinel_report');
 export const dismissFinding = (id: string) => safeInvoke<void>('dismiss_finding', { id });
 export const rescanSentinel = () => safeInvoke<void>('rescan_sentinel');
 export const getAgentPermissions = () => safeInvoke<AgentPermission[]>('get_agent_permissions');
@@ -570,3 +633,173 @@ export const setAgentPermission = (tool: string, level: string) =>
 export const getSentinelEnabled = () => safeInvoke<boolean>('get_sentinel_enabled');
 export const setSentinelEnabled = (enabled: boolean) =>
   safeInvoke<void>('set_sentinel_enabled', { enabled });
+export const applySentinelSuggestion = (
+  target_task_id: string,
+  action_type: string,
+  payload: string,
+) => safeInvoke<void>('apply_sentinel_suggestion', { target_task_id, action_type, payload });
+
+// ═════════════════════════════════════════════════════
+// MCP SERVER (U1 MCP 集成)
+// ═════════════════════════════════════════════════════
+
+/** 列出所有已注册的 MCP Server 及其运行状态。 */
+export const mcpListServers = () =>
+  safeInvoke<McpServerStatus[]>('mcp_list_servers');
+
+/** 启动指定 MCP Server。 */
+export const mcpStartServer = (name: string) =>
+  safeInvoke<void>('mcp_start_server', { name });
+
+/** 停止指定 MCP Server。 */
+export const mcpStopServer = (name: string) =>
+  safeInvoke<void>('mcp_stop_server', { name });
+
+/** 列出所有已连接 MCP Server 的工具（聚合后带 server 前缀）。 */
+export const mcpGetTools = () =>
+  safeInvoke<McpToolSpec[]>('mcp_get_tools');
+
+/**
+ * 调用指定 MCP Server 的工具。
+ *
+ * @param server Server 名称
+ * @param tool 工具名称
+ * @param args 工具参数对象（内部序列化为 JSON 字符串传给后端）
+ */
+export const mcpCallTool = (server: string, tool: string, args: unknown) =>
+  safeInvoke<string>('mcp_call_tool', {
+    serverName: server,
+    toolName: tool,
+    args: args === undefined ? '' : JSON.stringify(args),
+  });
+
+/** 读取 settings 中的 mcp_servers_config（返回配置数组）。 */
+export const mcpGetConfig = () =>
+  safeInvoke<McpServerConfig[]>('mcp_get_config');
+
+/** 全量保存 MCP Server 配置列表到 settings 表。 */
+export const mcpSetConfig = (configs: McpServerConfig[]) =>
+  safeInvoke<void>('mcp_set_config', { configs });
+
+/** 移除指定 MCP Server（停止连接 + 从注册表移除 + 持久化）。 */
+export const mcpRemoveServer = (name: string) =>
+  safeInvoke<void>('mcp_remove_server', { name });
+
+// ═════════════════════════════════════════════════════
+// 飞书集成 (U3/U4)
+// ═════════════════════════════════════════════════════
+
+/** 读取飞书应用配置（供设置页表单回填，配置缺失时返回全 null 默认值）。 */
+export const getFeishuConfig = () =>
+  safeInvoke<FeishuConfig>('get_feishu_config');
+
+/** 保存飞书应用配置到 settings 表。 */
+export const setFeishuConfig = (config: FeishuConfig) =>
+  safeInvoke<void>('set_feishu_config', { config });
+
+/**
+ * 测试飞书连接（验证 app_id/app_secret 有效性）。
+ *
+ * 返回脱敏后的状态字符串（成功包含租户名，失败为错误信息）。
+ */
+export const testFeishuConnection = (config: FeishuConfig) =>
+  safeInvoke<string>('test_feishu_connection', { config });
+
+// ═════════════════════════════════════════════════════
+// DREAM 记忆整合 (U5)
+// ═════════════════════════════════════════════════════
+
+/**
+ * 手动触发一次 Dream 整合周期。
+ *
+ * 不需要前端传参（AppHandle 由 Tauri 自动注入）。
+ */
+export const triggerDream = () =>
+  safeInvoke<DreamStatus>('trigger_dream');
+
+/** 读取 Dream 运行状态快照（含上次运行时间与处理消息数）。 */
+export const getDreamStatus = () =>
+  safeInvoke<DreamStatus>('get_dream_status');
+
+/** 读取 Dream 配置（enabled + interval_hours）。 */
+export const getDreamConfig = () =>
+  safeInvoke<DreamConfig>('get_dream_config');
+
+// ═════════════════════════════════════════════════════
+// KNOWLEDGE NOTES — flowix-core（T1，Markdown 真值）
+// ═════════════════════════════════════════════════════
+//
+// 严格对齐 src-tauri/src/knowledge_core/mod.rs 注册的 6 个 Tauri 命令名（snake_case）。
+// 命令名切勿自创，必须与 lib.rs 实际注册名一致。
+
+/** 新建一篇知识笔记（Markdown）；body 可含 frontmatter（会被保留并注入 `key`）。
+ *  notebook 缺省时落到默认知识笔记本 `kb_default`。返回新建笔记元信息（含 id）。 */
+export const createKnowledgeNote = (body: string, notebook?: string) =>
+  safeInvoke<KnowledgeNote>('create_knowledge_note', { body, notebook });
+
+/** 读取一篇知识笔记，返回含 frontmatter `key` 的完整 Markdown。 */
+export const readKnowledgeNote = (id: string) =>
+  safeInvoke<KnowledgeNoteContent>('read_knowledge_note', { id });
+
+/** 覆盖更新一篇知识笔记正文（保留 frontmatter `key`）。 */
+export const updateKnowledgeNote = (id: string, body: string) =>
+  safeInvoke<KnowledgeNote>('update_knowledge_note', { id, body });
+
+/** 删除一篇知识笔记（.md 物理文件 + index 同步移除）。返回是否真正删除了文件。 */
+export const deleteKnowledgeNote = (id: string) =>
+  safeInvoke<boolean>('delete_knowledge_note', { id });
+
+/** 以磁盘 .md 为准重建知识库索引（双向对账）。返回新增/移除条数报告。 */
+export const rebuildKnowledgeIndex = () =>
+  safeInvoke<KnowledgeRebuildReport>('rebuild_knowledge_index');
+
+/** 全文搜索知识笔记。query 为空时后端返回空（设计如此），列表展示需走 listKnowledgeNotes。 */
+export const searchKnowledge = (query: string, limit?: number) =>
+  safeInvoke<KnowledgeSearchResult>('search_knowledge', { query, limit });
+
+// ── 列表辅助：后端无「列笔记」命令，这里用文件系统接口扫描 vault 目录 ──
+// 约定（与 lib.rs 对齐）：知识库 vault 位于 `<app_data_dir>/knowledge/vault/`。
+// 逐文件读取 frontmatter 取 `key`（= 笔记主键，read/update/delete 所需）。
+
+import { splitFrontmatter, parseTagsField, previewOf } from '@/utils/knowledgeMarkdown';
+
+/**
+ * 列出知识库全部笔记（来自 vault 目录扫描）。
+ *
+ * 后端 T1 只提供 CRUD / 搜索 / 重建索引命令，没有「列出笔记」命令；
+ * 这里用现有 fs 命令（`read_directory_tree` + `read_text_file`）扫描 vault，
+ * 从每篇 .md 的 frontmatter 取内部 `key` 作为 id。
+ *
+ * 注意：依赖 vault 路径约定；非 Tauri 环境（如测试）调用方应自行 mock。
+ * 任何一步失败都静默跳过该文件，保证列表不整体崩溃。
+ */
+export async function listKnowledgeNotes(): Promise<KnowledgeNoteListItem[]> {
+  const { appDataDir, join } = await import('@tauri-apps/api/path');
+  const base = await appDataDir();
+  const vault = await join(base, 'knowledge', 'vault');
+  const entries = await readDirectoryTree(vault, 1);
+  const notes: KnowledgeNoteListItem[] = [];
+  for (const e of entries) {
+    if (e.is_dir || !e.name.toLowerCase().endsWith('.md')) continue;
+    try {
+      const content = await readTextFile(e.path);
+      const { fields, body } = splitFrontmatter(content);
+      const key = fields['key'];
+      if (!key) continue; // 缺 key 的不是标准知识笔记，跳过
+      notes.push({
+        id: key,
+        filename: e.name,
+        preview: previewOf(body),
+        tags: parseTagsField(fields['tags']),
+        updatedAt: 0,
+      });
+    } catch {
+      // 单文件读取失败：跳过，不阻断整列
+    }
+  }
+  return notes;
+}
+
+/** 保存 Dream 配置到 settings 表（enabled + interval_hours）。 */
+export const setDreamConfig = (config: DreamConfig) =>
+  safeInvoke<void>('set_dream_config', { config });

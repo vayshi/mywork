@@ -4,7 +4,7 @@ import navItems from './navConfig';
 import SidebarChat from './SidebarChat';
 import {
   IconProjects, IconSkills, IconWriting, IconOnlineDocs,
-  IconReview, IconSettings, IconDashboard, IconMemory,
+  IconReview, IconSettings, IconDashboard, IconMemory, IconKnowledge,
 } from '@/components/icons';
 
 const iconMap: Record<ModuleId, React.FC<{ size?: number; className?: string }>> = {
@@ -15,6 +15,7 @@ const iconMap: Record<ModuleId, React.FC<{ size?: number; className?: string }>>
   writing: IconWriting,
   'online-docs': IconOnlineDocs,
   review: IconReview,
+  knowledge: IconKnowledge,
   settings: IconSettings,
 };
 

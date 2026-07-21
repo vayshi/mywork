@@ -18,6 +18,7 @@ const ReviewModule = lazy(() => import('./modules/review/ReviewModule'));
 const OnlineDocsModule = lazy(() => import('./modules/online-docs/OnlineDocsModule'));
 const SettingsModule = lazy(() => import('./modules/settings/SettingsModule'));
 const MemoryModule = lazy(() => import('./modules/memory/MemoryModule'));
+const KnowledgeModule = lazy(() => import('./modules/knowledge/KnowledgeModule'));
 
 /** 模块 ID → 懒加载组件映射 */
 const MODULE_COMPONENTS: Record<ModuleId, React.LazyExoticComponent<React.ComponentType>> = {
@@ -29,6 +30,7 @@ const MODULE_COMPONENTS: Record<ModuleId, React.LazyExoticComponent<React.Compon
   'online-docs': OnlineDocsModule,
   settings: SettingsModule,
   memory: MemoryModule,
+  knowledge: KnowledgeModule,
 };
 
 /** 全部模块 ID 列表（用于 Keep-Alive 渲染） */
@@ -84,7 +86,7 @@ export default function App() {
 
   const handleNavigate = useCallback(
     (module: string) => {
-      const VALID_MODULES: ModuleId[] = ['dashboard', 'projects', 'skills', 'writing', 'online-docs', 'review', 'settings', 'memory'];
+      const VALID_MODULES: ModuleId[] = ['dashboard', 'projects', 'skills', 'writing', 'online-docs', 'review', 'settings', 'memory', 'knowledge'];
       if (VALID_MODULES.includes(module as ModuleId)) {
         setActiveModule(module as ModuleId);
       }

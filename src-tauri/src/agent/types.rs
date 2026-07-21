@@ -1,6 +1,6 @@
 // Agent 共享数据类型。
 //
-// 被 adapter/http.rs（HttpProvider）与 agent/loop.rs（Agent Loop）共同使用。
+// 被 adapter/rllm_provider.rs（RllmProvider）与 agent/loop.rs（Agent Loop）共同使用。
 // 放在独立模块避免循环依赖：adapter 依赖 types，loop 依赖 adapter + types。
 
 use serde::{Deserialize, Serialize};
@@ -99,7 +99,7 @@ pub struct ToolSpec {
     pub parameters: serde_json::Value,
 }
 
-/// 流式事件（HttpProvider 通过回调向 Agent Loop 传递增量数据）。
+/// 流式事件（RllmProvider 通过回调向 Agent Loop 传递增量数据）。
 #[derive(Debug, Clone)]
 pub enum StreamEvent {
     /// 文本增量（直接 emit 给前端）

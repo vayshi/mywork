@@ -5,9 +5,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub mod http;
+// U4 命令层将引用 feishu 模块；当前 U3 仅注册基础设施，临时抑制 dead_code 警告。
+#[allow(dead_code)]
+pub mod feishu;
 
-pub use http::{HttpProtocol, HttpProvider, HttpProviderConfig};
+// T2：统一 LLM 适配层（rllm 1.1）。替换自研 adapter/http.rs（HttpProvider），
+// 通过 rllm 抹平 Anthropic / OpenAI 兼容 / Google / Ollama 四大后端协议差异。
+pub mod rllm_provider;
+
+// U4 命令层将通过 `adapter::FeishuConfig` 等路径访问，预先 re-export 以稳定公共 API。
+// `ApprovalInstance` 当前仅 feishu 模块内部使用，不外泄。
+#[allow(unused_imports)]
+pub use feishu::{FeishuClient, FeishuConfig};
+pub use rllm_provider::{RllmProvider, RllmProviderConfig, RllmProtocol};
 
 /// Unified trait for AI CLI providers.
 pub trait AiProvider: Send + Sync {

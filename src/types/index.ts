@@ -1,6 +1,6 @@
 // ── Module & View Types ────────────────────────────────
 
-export type ModuleId = 'dashboard' | 'projects' | 'skills' | 'writing' | 'online-docs' | 'review' | 'settings' | 'memory';
+export type ModuleId = 'dashboard' | 'projects' | 'skills' | 'writing' | 'online-docs' | 'review' | 'settings' | 'memory' | 'knowledge';
 
 // ── Project Types ──────────────────────────────────────
 
@@ -92,6 +92,18 @@ export interface SkillCategory {
   sort_order: number;
 }
 
+/** Standard Operating Procedure — 从 Skill 拆解或手工创建的操作步骤。 */
+export interface Sop {
+  id: string;
+  skill_id: string | null;
+  title: string;
+  content: string;
+  source: 'manual' | 'ai_decomposed';
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
 // ── Bookmark Types ─────────────────────────────────────
 
 export interface Bookmark {
@@ -140,6 +152,7 @@ export interface DashboardCard {
   card_type: DashboardCardType;
   content: string; // JSON string; shape depends on card_type
   source_task_id: string;
+  source_project_id: string; // projects 卡片绑定的项目 ID
   gcol: number;
   grow: number;
   sort_order: number;
@@ -150,6 +163,8 @@ export interface TodoCardContent {
   /** Optional user-defined section title. Falls back to "TODO" when missing. */
   title?: string;
   items?: TodoItem[];
+  /** ISO dates (YYYY-MM-DD) on which at least one item was completed — drives streak / weekly compound metrics. */
+  completedDates?: string[];
 }
 
 export interface TodoItem {
@@ -160,10 +175,21 @@ export interface TodoItem {
 
 /** Projects card content shape — only filter config; data comes from `projects` table. */
 export interface ProjectsCardContent {
-  project_filter?: {
-    limit?: number;
-    tag?: string;
-  };
+  /** 待办天数窗口（默认 3 天）。 */
+  days?: number;
+}
+
+/** 项目工作区卡片单条待办子任务（get_project_recent_subs 返回项）。 */
+export interface ProjectRecentSub {
+  id: string;
+  title: string;
+  due_date: string;
+  status: string;
+  priority: string;
+  main_id: string;
+  main_title: string;
+  project_id: string;
+  project_title: string;
 }
 
 /** Pomodoro session record. */
@@ -244,7 +270,7 @@ export interface HealthScore {
 }
 
 /** 风险类型（5+1 类）。 */
-export type RiskType = 'overdue' | 'near_due' | 'conflict' | 'stagnant' | 'overload' | 'priority';
+export type RiskType = 'overdue' | 'near_due' | 'conflict' | 'stagnant' | 'overload' | 'priority' | 'dependency_cycle' | 'blocking_chain';
 export type RiskSeverity = 'high' | 'medium' | 'low';
 export interface RiskFinding {
   id: string;
@@ -256,6 +282,29 @@ export interface RiskFinding {
   detail: string;
   task_id: string;
   created_at: string;
+}
+
+/** 单条可执行建议（哨兵研判产出，可一键采纳）。 */
+export interface RiskSuggestion {
+  action_type: 'reschedule' | 'reassign';
+  target_task_id: string;
+  label: string;
+  payload: string;
+}
+
+/** 单条风险研判（AI 对 high/medium 发现的根因拆解）。 */
+export interface RiskBrief {
+  finding_id: string;
+  root_cause: string;
+  /** P0 | P1 | P2 */
+  priority: string;
+  suggestions: RiskSuggestion[];
+}
+
+/** 哨兵综合研判报告（一次扫描的整体输出）。 */
+export interface SentinelReport {
+  summary: string;
+  briefs: RiskBrief[];
 }
 
 /** Agent 权限矩阵等级（P0-3 底座，供 P1 代执行）。 */
@@ -410,4 +459,128 @@ export interface LintResult {
   orphan_pages: string[];
   missing_tags: string[];
   empty_pages: string[];
+}
+
+// ── Knowledge Notes (flowix-core T1, Markdown 真值) ──
+
+/** 笔记清单项（来自 vault 目录扫描，供左侧列表展示）。id 即 frontmatter 的 `key`。 */
+export interface KnowledgeNoteListItem {
+  id: string;
+  filename: string;
+  preview: string;
+  tags: string[];
+  updatedAt: number;
+}
+
+/** 单篇知识笔记的元信息（create / update 返回）。 */
+export interface KnowledgeNote {
+  id: string;
+  filename: string;
+  preview: string;
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 单篇知识笔记的完整内容（read 返回，body 含 frontmatter `key`）。 */
+export interface KnowledgeNoteContent {
+  id: string;
+  filename: string;
+  body: string;
+}
+
+/** 搜索命中项。 */
+export interface KnowledgeSearchHit {
+  id: string;
+  filename: string;
+  snippet: string;
+  score: number;
+  updatedAt: number;
+}
+
+/** 搜索结果包。 */
+export interface KnowledgeSearchResult {
+  query: string;
+  hits: KnowledgeSearchHit[];
+  total: number;
+}
+
+/** 重建索引报告。 */
+export interface KnowledgeRebuildReport {
+  added: number;
+  removed: number;
+}
+
+// ── MCP Server (U1 MCP 集成) ──
+
+/** MCP Server 配置（持久化到 settings.mcp_servers_config）。 */
+export interface McpServerConfig {
+  /** Server 名称（唯一标识）。 */
+  name: string;
+  /** stdio 模式下要执行的可执行文件名（如 "npx"）；sse 模式下留空。 */
+  command: string;
+  /** stdio 模式下传递给 command 的参数列表。 */
+  args: string[];
+  /** stdio 模式下注入子进程的环境变量。 */
+  env: Record<string, string>;
+  /** 传输类型："stdio" | "sse"。 */
+  transport_type: 'stdio' | 'sse';
+  /** sse 模式下的 Server 端点 URL；stdio 模式下留空。 */
+  url: string;
+}
+
+/** MCP Server 运行状态快照（前端展示用）。 */
+export interface McpServerStatus {
+  /** Server 配置。 */
+  config: McpServerConfig;
+  /** 是否正在运行。 */
+  running: boolean;
+}
+
+/** MCP 工具规格（聚合所有已连接 server 的工具列表）。 */
+export interface McpToolSpec {
+  /** 工具名称（带 server 前缀）。 */
+  name: string;
+  /** 工具描述。 */
+  description: string;
+  /** 参数 JSON Schema。 */
+  parameters: unknown;
+}
+
+// ── 飞书集成 (U3/U4) ──
+
+/** 飞书应用配置（持久化到 settings.feishu_app_config）。 */
+export interface FeishuConfig {
+  /** 应用 app_id。 */
+  app_id: string | null;
+  /** 应用 app_secret（敏感字段，前端需脱敏展示）。 */
+  app_secret: string | null;
+  /** 事件订阅加密密钥（可选）。 */
+  encrypt_key: string | null;
+  /** 事件订阅验证 token（可选）。 */
+  verification_token: string | null;
+}
+
+// ── Dream 记忆整合 (U5) ──
+
+/** Dream 配置（持久化到 settings.dream_enabled / dream_interval_hours）。 */
+export interface DreamConfig {
+  /** 是否启用后台定时整合。 */
+  enabled: boolean;
+  /** 触发间隔（小时）。 */
+  interval_hours: number;
+}
+
+/** Dream 运行状态快照（前端展示用）。 */
+export interface DreamStatus {
+  /** 是否启用。 */
+  enabled: boolean;
+  /** 触发间隔（小时）。 */
+  interval_hours: number;
+  /** 上次 Dream 整合处理到的 chat_messages.seq。 */
+  last_seq: number;
+  /** 上次 Dream 运行的 ISO 时间（null 表示从未运行）。 */
+  last_run_at: string | null;
+  /** 上次 Dream 处理的消息数（null 表示从未运行）。 */
+  last_run_message_count: number | null;
 }
