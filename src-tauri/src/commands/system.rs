@@ -1,4 +1,4 @@
-// System / CLI / Git / Settings Tauri commands.
+// System / Git / Settings Tauri commands.
 
 use crate::db::AppState;
 use crate::fs::{get_allowed_roots, validate_path_any_root};
@@ -6,87 +6,7 @@ use serde::Serialize;
 use std::path::Path;
 use tauri::{AppHandle, Manager, State};
 
-// ═══════ SYSTEM / CLI / GIT ═══════
-
-/// CLI 工具白名单（仅允许检测这些工具，防止前端通过 IPC 启动任意进程）。
-/// 添加新工具需在此扩展并同步前端类型。
-const ALLOWED_CLI_TOOLS: &[&str] = &[
-    // AI CLI
-    "claude", "codex", "opencode", "gemini", // 版本控制
-    "git",    // Node 生态
-    "node", "npm", "npx", "pnpm", // Python 生态
-    "python", "python3", "pip", // 搜索/文件工具
-    "rg", "fd", "where", "which",
-];
-
-/// 校验 CLI 工具名：必须在白名单内，且不含路径分隔符/空格/绝对路径。
-/// 防止前端通过 `detect_cli_tool("../../../bin/evil")` 等方式启动任意可执行文件。
-fn validate_cli_tool_name(name: &str) -> Result<(), String> {
-    if name.is_empty() {
-        return Err("CLI tool name cannot be empty".to_string());
-    }
-    // 拒绝路径分隔符和空格（防止注入路径）
-    if name.contains('/') || name.contains('\\') || name.contains(' ') {
-        return Err(format!(
-            "CLI tool name contains forbidden characters: '{}'",
-            name
-        ));
-    }
-    // 拒绝 Windows 绝对路径（如 C:evil.exe）
-    if name.len() >= 2 && name.as_bytes()[1] == b':' {
-        return Err(format!("Absolute path not allowed: '{}'", name));
-    }
-    if !ALLOWED_CLI_TOOLS.contains(&name) {
-        return Err(format!(
-            "CLI tool '{}' not in whitelist. Allowed: {:?}",
-            name, ALLOWED_CLI_TOOLS
-        ));
-    }
-    Ok(())
-}
-
-#[derive(Debug, Serialize)]
-pub struct CliToolInfo {
-    pub name: String,
-    pub found: bool,
-    pub path: String,
-    pub version: Option<String>,
-}
-
-/// Detect whether a CLI tool is installed; returns path + version if found.
-///
-/// 安全约束：`name` 必须在白名单 `ALLOWED_CLI_TOOLS` 内，且不得含路径分隔符或空格。
-/// 这防止前端 IPC 调用演变为「任意可执行文件启动」原语。
-#[tauri::command]
-pub fn detect_cli_tool(name: String) -> Result<CliToolInfo, String> {
-    validate_cli_tool_name(&name)?;
-
-    let which_cmd = if cfg!(windows) { "where" } else { "which" };
-    let path_output = std::process::Command::new(which_cmd)
-        .arg(&name)
-        .output()
-        .ok();
-    let found = path_output.as_ref().is_some_and(|o| o.status.success());
-    let path_str = path_output
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    let version = if found {
-        std::process::Command::new(&name)
-            .arg("--version")
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty())
-    } else {
-        None
-    };
-    Ok(CliToolInfo {
-        name,
-        found,
-        path: path_str,
-        version,
-    })
-}
+// ═══════ SYSTEM / GIT ═══════
 
 #[derive(Debug, Serialize)]
 pub struct GitStatus {
@@ -374,8 +294,7 @@ pub fn get_context(state: State<AppState>) -> Result<AppContext, String> {
 // ═══════ AI PROVIDER CONFIG ═══════
 
 use crate::adapter::{
-    first_available_provider, list_provider_presets, ProviderPreset, RllmProtocol, RllmProvider,
-    RllmProviderConfig,
+    list_provider_presets, ProviderPreset, RllmProtocol, RllmProvider, RllmProviderConfig,
 };
 use serde::Deserialize;
 
@@ -460,71 +379,52 @@ pub fn set_provider_config(state: State<AppState>, config: ProviderConfig) -> Re
 
 /// 测试 provider 连通性。
 ///
-/// 优先用传入的 ProviderConfig 构造 rllm Provider 发起真实 HTTP ping；
-/// 若 HTTP 配置不完整（api_key/model 为空），回退到检测本地 CLI。
+/// 用传入的 ProviderConfig 构造 rllm Provider 发起真实 HTTP ping；
+/// api_key/model 为空或 provider 未知时返回错误（已完全移除 CLI 子系统）。
 #[tauri::command]
 pub async fn test_provider_connection(config: ProviderConfig) -> Result<String, String> {
-    // 若配置了 api_key + model，走 rllm ping
-    if !config.api_key.is_empty() && !config.model.is_empty() {
-        // 通过 provider id 查找 preset 获取 protocol
-        let protocol = list_provider_presets()
-            .into_iter()
-            .find(|p| p.id == config.provider)
-            .and_then(|p| RllmProtocol::from_str(&p.protocol));
-        if let Some(protocol) = protocol {
-            let base_url = if config.base_url.is_empty() {
-                list_provider_presets()
-                    .into_iter()
-                    .find(|p| p.id == config.provider)
-                    .map(|p| p.base_url)
-                    .unwrap_or_default()
-            } else {
-                config.base_url.clone()
-            };
-            let rllm_cfg = RllmProviderConfig {
-                provider_id: config.provider.clone(),
-                protocol,
-                api_key: config.api_key.clone(),
-                model: config.model.clone(),
-                base_url,
-            };
-            let provider = RllmProvider::new(rllm_cfg, None).map_err(|e| {
-                log::error!(
-                    "[system] test_provider_connection RllmProvider::new failed: error={}",
-                    e
-                );
-                format!("构造 LLM Provider 失败: {}", e)
-            })?;
-            return provider
-                .ping()
-                .await
-                .map(|_| format!("✅ {} 连接成功（模型: {}）", config.provider, config.model))
-                .map_err(|e| {
-                    log::error!(
-                        "[system] test_provider_connection ping failed: provider={} error={}",
-                        config.provider,
-                        e
-                    );
-                    format!("❌ {} 连接失败: {}", config.provider, e)
-                });
-        }
-        return Err(format!(
-            "未知 provider: {}（无法确定协议）",
-            config.provider
-        ));
+    // api_key + model 必填
+    if config.api_key.is_empty() || config.model.is_empty() {
+        return Err("请填写 API Key 和模型名称".to_string());
     }
-    // 回退到 CLI 检测
-    log::info!("[system] test_provider_connection fallback to CLI");
-    if let Some(p) = first_available_provider() {
-        Ok(format!(
-            "✅ 本地 CLI 可用：{}（{}）",
-            p.display_name(),
-            p.name()
-        ))
+    // 通过 provider id 查找 preset 获取 protocol
+    let preset = list_provider_presets()
+        .into_iter()
+        .find(|p| p.id == config.provider)
+        .ok_or_else(|| format!("未知 provider: {}", config.provider))?;
+    let protocol = RllmProtocol::from_str(&preset.protocol)
+        .ok_or_else(|| format!("未知 protocol: {}", preset.protocol))?;
+    let base_url = if config.base_url.is_empty() {
+        preset.base_url
     } else {
-        log::error!("[system] test_provider_connection no ai provider found");
-        Err("未检测到可用的本地 AI CLI（claude/codex/opencode/gemini）。请安装其一并确保在 PATH 中。".into())
-    }
+        config.base_url.clone()
+    };
+    let rllm_cfg = RllmProviderConfig {
+        provider_id: config.provider.clone(),
+        protocol,
+        api_key: config.api_key.clone(),
+        model: config.model.clone(),
+        base_url,
+    };
+    let provider = RllmProvider::new(rllm_cfg, None).map_err(|e| {
+        log::error!(
+            "[system] test_provider_connection RllmProvider::new failed: error={}",
+            e
+        );
+        format!("构造 LLM Provider 失败: {}", e)
+    })?;
+    provider
+        .ping()
+        .await
+        .map(|_| format!("✅ {} 连接成功（模型: {}）", config.provider, config.model))
+        .map_err(|e| {
+            log::error!(
+                "[system] test_provider_connection ping failed: provider={} error={}",
+                config.provider,
+                e
+            );
+            format!("❌ {} 连接失败: {}", config.provider, e)
+        })
 }
 
 // ═══════ LOG FILE ACCESS ═══════

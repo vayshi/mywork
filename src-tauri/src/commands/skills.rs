@@ -1,7 +1,7 @@
 // Skill Tauri commands: CRUD, directory scan, and category management.
 
 use super::{now_str, Skill, SkillCategory, Sop};
-use crate::adapter::first_available_provider;
+use crate::agent::call_ai_text;
 use crate::commands::knowledge::upsert_kb_entry;
 use crate::db::AppState;
 use tauri::State;
@@ -704,7 +704,7 @@ pub fn scan_skills_directory(
             .unwrap_or_else(|| extract_excerpt(&body));
 
         // 扫描时直接存原文，翻译由独立的 translate_skill_excerpts 命令异步执行
-        // （避免逐文件同步调用 AI CLI 导致扫描分钟级阻塞）
+        // （避免逐文件同步调用 HTTP Provider 导致扫描分钟级阻塞）
         let excerpt = description_raw;
 
         let tags_raw = fm.get("tags").and_then(|v| v.as_str()).unwrap_or("");
@@ -904,13 +904,13 @@ pub async fn translate_skill_excerpts(
         return Ok(0);
     }
 
-    // 预检查 AI 提供者是否可用（translate_to_chinese 内部会再次查找）
-    if first_available_provider().is_none() {
+    // 预检查 HTTP Provider 是否配置（translate_to_chinese 内部会再次调用）
+    if crate::agent::read_http_config(&state).is_none() {
         let _ = app.emit(
             "skill-translate-progress",
-            serde_json::json!({ "done": 0, "total": 0, "current_title": "", "error": "无可用 AI 提供者" }),
+            serde_json::json!({ "done": 0, "total": 0, "current_title": "", "error": "未配置 AI Provider" }),
         );
-        return Err("无可用 AI 提供者".to_string());
+        return Err("未配置 AI Provider，请在设置中配置 HTTP Provider".to_string());
     }
     log::info!("[skills] 开始批量翻译 {} 条英文摘要", total);
 
@@ -925,7 +925,7 @@ pub async fn translate_skill_excerpts(
             }),
         );
 
-        let translated = translate_to_chinese(excerpt).await;
+        let translated = translate_to_chinese(&state, excerpt).await;
         // 仅当翻译结果与原文不同时才更新
         if translated != *excerpt {
             let db = state.db.lock().map_err(|e| {
@@ -1058,26 +1058,15 @@ fn is_mostly_chinese(s: &str) -> bool {
 }
 
 /// 将文本翻译为中文。若原文已主要为中文，直接返回原文。
-/// 调用项目已集成的 AI CLI（claude/codex/gemini）执行翻译。
+/// 调用 HTTP Provider（内嵌 agent）执行翻译。
 /// AI 不可用或调用失败时返回原文，不阻断扫描流程。
-async fn translate_to_chinese(text: &str) -> String {
+async fn translate_to_chinese(state: &AppState, text: &str) -> String {
     if text.trim().is_empty() {
         return String::new();
     }
     if is_mostly_chinese(text) {
         return text.to_string();
     }
-
-    let provider = match first_available_provider() {
-        Some(p) => {
-            log::info!("[skills] 翻译使用 AI 提供者: {}", p.display_name());
-            p
-        }
-        None => {
-            log::warn!("[skills] 无可用 AI 提供者，跳过翻译保留原文");
-            return text.to_string();
-        }
-    };
 
     // 翻译 prompt：要求仅输出译文，不加解释
     let prompt = format!(
@@ -1087,9 +1076,8 @@ async fn translate_to_chinese(text: &str) -> String {
         text
     );
 
-    // 复用 adapter 层统一模板：spawn_blocking 捕获输出 + 错误处理。
-    // 翻译失败（且零输出）时返回原文，不阻断批量翻译流程。
-    match crate::adapter::run_provider_capture(provider, &prompt, None).await {
+    // HTTP Provider 调用：失败时返回原文，不阻断批量翻译流程
+    match call_ai_text(state, &prompt, None, None).await {
         Ok(raw) => {
             let translated = raw.trim().to_string();
             if translated.is_empty() {
@@ -1516,11 +1504,11 @@ pub async fn generate_sop_from_skill(
         return Err("Skill 文件内容为空，无法生成 SOP".to_string());
     }
 
-    // 检查 AI 可用性
-    let provider = first_available_provider().ok_or_else(|| {
-        log::warn!("[sops] generate_sop_from_skill: no AI provider available");
-        "无可用 AI 提供者，请配置 AI Provider".to_string()
-    })?;
+    // 检查 HTTP Provider 是否配置
+    if crate::agent::read_http_config(&state).is_none() {
+        log::warn!("[sops] generate_sop_from_skill: no HTTP provider configured");
+        return Err("未配置 AI Provider，请在设置中配置 HTTP Provider".to_string());
+    }
 
     let prompt = format!(
         "下面是一份 Skill 文档。请将其逆向拆解为一份标准 SOP（标准作业程序），输出为 Markdown 格式。\n\
@@ -1533,7 +1521,7 @@ pub async fn generate_sop_from_skill(
         content
     );
 
-    let raw = crate::adapter::run_provider_capture(provider, &prompt, None)
+    let raw = call_ai_text(&state, &prompt, None, None)
         .await
         .map_err(|e| {
             log::error!(

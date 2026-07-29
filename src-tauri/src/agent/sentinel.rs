@@ -5,7 +5,6 @@
 // + 建议一键采纳（改排期/改指派，落到 DB 后重新扫描）。
 // 所有 LLM 调用收口到 adapter 层，前端绝不持有 Key（红线）。
 
-use crate::adapter::{first_available_provider, run_provider_capture};
 use crate::db::AppState;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -754,22 +753,21 @@ async fn generate_sentinel_report(app: &AppHandle, findings: Vec<RiskFinding>) {
         }
     };
 
-    let provider = match first_available_provider() {
-        Some(p) => p,
-        None => {
-            // 无 AI 时仍沉淀（含 low 风险在内的原始扫描），report 置空
-            let empty = SentinelReport {
-                summary: String::new(),
-                briefs: Vec::new(),
-            };
-            if let Ok(db) = app.state::<AppState>().db.lock() {
-                persist_report(&db, &empty);
-            }
-            let _ = app.emit("sentinel-report", &empty);
-            sediment(&findings, &empty);
-            return;
+    let state = app.state::<AppState>();
+
+    // HTTP Provider 未配置时仍沉淀（含 low 风险在内的原始扫描），report 置空
+    if crate::agent::read_http_config(&state).is_none() {
+        let empty = SentinelReport {
+            summary: String::new(),
+            briefs: Vec::new(),
+        };
+        if let Ok(db) = state.db.lock() {
+            persist_report(&db, &empty);
         }
-    };
+        let _ = app.emit("sentinel-report", &empty);
+        sediment(&findings, &empty);
+        return;
+    }
 
     // 无 high/medium 可研判时，仍输出一份空报告，使前端能清掉旧研判
     let has_analyzable = findings
@@ -780,7 +778,7 @@ async fn generate_sentinel_report(app: &AppHandle, findings: Vec<RiskFinding>) {
             summary: String::new(),
             briefs: Vec::new(),
         };
-        if let Ok(db) = app.state::<AppState>().db.lock() {
+        if let Ok(db) = state.db.lock() {
             persist_report(&db, &empty);
         }
         let _ = app.emit("sentinel-report", &empty);
@@ -792,7 +790,7 @@ async fn generate_sentinel_report(app: &AppHandle, findings: Vec<RiskFinding>) {
     let start = std::time::Instant::now();
     let prompt = build_report_prompt(&findings);
 
-    let report = match run_provider_capture(provider, &prompt, None).await {
+    let report = match crate::agent::call_ai_text(&state, &prompt, None, None).await {
         Ok(raw) => parse_report_json(&raw, &findings),
         Err(e) => {
             log::warn!("[agent] LLM report failed: error={}", e);
@@ -1598,7 +1596,7 @@ mod tests {
         assert!(r.is_err());
     }
 
-    /// LLM 放大器端到端验证（需真实 AI CLI + Tauri AppHandle）。
+    /// LLM 放大器端到端验证（需 HTTP Provider 配置 + Tauri AppHandle）。
     /// 标记 #[ignore] 避免 CI 失败；本地手动运行：cargo test --lib -- --ignored
     #[test]
     #[ignore]

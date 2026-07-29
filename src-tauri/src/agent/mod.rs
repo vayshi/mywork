@@ -15,7 +15,12 @@ pub mod sentinel;
 pub mod tools;
 pub mod types;
 
+use std::sync::Arc;
+
 use tauri::{AppHandle, Emitter};
+
+use crate::adapter::RllmProvider;
+pub use crate::agent::types::{Message, StreamEvent};
 
 /// settings 表中存储 provider 配置的 key（与 loop_runner / dream / system 一致）。
 pub const PROVIDER_CONFIG_KEY: &str = "ai_provider_config";
@@ -39,7 +44,7 @@ pub async fn emit_text(app: &AppHandle, text: &str, log_tag: &str) -> Result<(),
 ///
 /// 供 loop_runner 与 dream 复用（消除两处近乎一致的重复实现）。
 /// 任一关键字段缺失（api_key / model）或 provider 无法识别时返回 `None`，
-/// 调用方据此回退到 CLI Provider。
+/// 调用方据此返回错误或降级处理。
 pub fn read_http_config(state: &crate::db::AppState) -> Option<crate::adapter::RllmProviderConfig> {
     use crate::adapter::{RllmProtocol, RllmProviderConfig};
     use rusqlite::params;
@@ -82,4 +87,59 @@ pub fn read_http_config(state: &crate::db::AppState) -> Option<crate::adapter::R
         model: raw.model,
         base_url,
     })
+}
+
+/// 调用 AI Provider 返回原始文本（仅 HTTP，无 CLI 回退）。
+///
+/// 作为 8 个业务调用点（wiki/ingest、bookmarks、skills、plan、sentinel、
+/// chat/analyze 等）统一的 AI 入口。完全移除 CLI 子系统后，HTTP 不可
+/// 用时直接返回 `Err`，由调用方根据业务语义决定降级策略
+/// （返回原文 / 返回空报告 / 抛错给前端）。
+///
+/// # 参数
+/// - `state`: Tauri AppState，用于读取 `ai_provider_config`
+/// - `prompt`: 用户提示文本
+/// - `system`: 可选 system 提示（如 "You are a helpful assistant"）
+/// - `on_delta`: 可选流式回调（每收到 `TextDelta` 触发一次，供前端渐进渲染）
+///
+/// # 返回
+/// - `Ok(text)`: AI 完整响应文本
+/// - `Err(msg)`: HTTP 未配置 / 构造 Provider 失败 / 调用失败
+pub async fn call_ai_text(
+    state: &crate::db::AppState,
+    prompt: &str,
+    system: Option<&str>,
+    on_delta: Option<Arc<dyn Fn(StreamEvent) + Send + Sync>>,
+) -> Result<String, String> {
+    let cfg = read_http_config(state).ok_or_else(|| {
+        log::warn!("[agent] call_ai_text: no HTTP provider configured");
+        "未配置 AI Provider，请在设置中配置 HTTP Provider".to_string()
+    })?;
+    let provider_id = cfg.provider_id.clone();
+    let provider = RllmProvider::new(cfg, system.map(|s| s.to_string())).map_err(|e| {
+        log::error!("[agent] call_ai_text RllmProvider::new failed: error={}", e);
+        e
+    })?;
+    let messages = vec![Message::user(prompt.to_string())];
+    // 流式回调适配：on_delta 为 None 时使用 no-op，保证 chat() 拿到合法引用
+    let noop: Arc<dyn Fn(StreamEvent) + Send + Sync> = Arc::new(|_ev: StreamEvent| {});
+    let cb = on_delta.unwrap_or(noop);
+    let on_delta_ref = cb.as_ref();
+    let (text, _tool_calls, _usage) = provider
+        .chat(&messages, "", &[], on_delta_ref)
+        .await
+        .map_err(|e| {
+            log::error!(
+                "[agent] call_ai_text RllmProvider.chat failed: provider={} error={}",
+                provider_id,
+                e
+            );
+            e
+        })?;
+    log::info!(
+        "[agent] call_ai_text via rllm: provider={} bytes={}",
+        provider_id,
+        text.len()
+    );
+    Ok(text)
 }

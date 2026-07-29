@@ -272,15 +272,8 @@ export const getSetting = (key: string) => safeInvoke<string>('get_setting', { k
 export const setSetting = (key: string, value: string) => safeInvoke<void>('set_setting', { key, value });
 
 // ═════════════════════════════════════════════════════
-// SYSTEM — CLI DETECTION & GIT
+// SYSTEM — GIT
 // ═════════════════════════════════════════════════════
-
-export interface CliToolInfo {
-  name: string;
-  found: boolean;
-  path: string;
-  version: string | null;
-}
 
 export interface GitStatus {
   branch: string;

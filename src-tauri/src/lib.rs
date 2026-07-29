@@ -254,7 +254,6 @@ pub fn run() {
             commands::wiki::wiki_ingest,
             commands::wiki::wiki_lint,
             commands::search::global_search,
-            commands::system::detect_cli_tool,
             commands::system::git_status,
             commands::system::git_commit_push,
             commands::system::list_ai_providers,
