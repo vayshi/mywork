@@ -7,7 +7,7 @@
 //! 与 `HttpProvider` 保持同一调用契约，便于 Agent Loop / Dream / 设置页无缝切换：
 //! - `chat(messages, system, tools, on_delta) -> (text, Vec<ToolCall>)`
 //! - `ping()` 连通性自检
-//! - 实现 `AiProvider`（execute 返回不支持，CLI 路径另走 `run_provider_capture`）
+//! - 直接提供 `chat` / `ping` 方法（CLI 子系统已完全移除，统一走 HTTP）
 
 use futures_util::StreamExt;
 use rllm::builder::{LLMBackend, LLMBuilder};
@@ -18,7 +18,6 @@ use rllm::chat::{ChatMessage, ChatRole, FunctionTool, MessageType, StreamChunk, 
 use rllm::chat::ChatProvider as _;
 use rllm::{FunctionCall, LLMProvider, ToolCall as RllmToolCall};
 
-use crate::adapter::AiProvider;
 use crate::agent::types::{Message, StreamEvent, ToolCall, ToolSpec, Usage};
 
 /// 知识库默认最大生成 token。
@@ -91,6 +90,25 @@ pub struct RllmProvider {
     model: String,
 }
 
+/// 规范化 base_url：确保以 `/` 结尾。
+///
+/// rllm 内部使用 `Url::join("chat/completions")` 拼接端点，
+/// 若 base_url 不以 `/` 结尾（如 `https://api.example.com/v1`），
+/// `join` 会替换掉最后一级路径（变成 `https://api.example.com/chat/completions`），
+/// 导致 404/401。此函数确保 base_url 始终以 `/` 结尾（如 `https://api.example.com/v1/`）。
+fn normalize_base_url(url: &str) -> String {
+    if url.is_empty() {
+        return String::new();
+    }
+    // L2：URL 可能带 query（如 `https://host/v1?key=1`），斜杠应加在路径与 query 之间
+    if let Some(q_idx) = url.find('?') {
+        let (base, query) = url.split_at(q_idx);
+        return format!("{}/", base.trim_end_matches('/')) + query;
+    }
+    let trimmed = url.trim_end_matches('/');
+    format!("{trimmed}/")
+}
+
 impl RllmProvider {
     /// 构造 Provider。`system` 在构建期注入（rllm 的 `chat_*` 接口无独立 system 参数），
     /// 因此必须在调用前确定；Agent Loop 在装配 system prompt 后构造。
@@ -104,7 +122,8 @@ impl RllmProvider {
             builder = builder.system(s);
         }
         if !config.base_url.is_empty() {
-            builder = builder.base_url(config.base_url.clone());
+            let base_url = normalize_base_url(&config.base_url);
+            builder = builder.base_url(base_url);
         }
         let provider = builder
             .build()
@@ -218,21 +237,6 @@ impl RllmProvider {
             estimated: true,
         };
         Ok((final_text, tool_calls, Some(usage)))
-    }
-}
-
-impl AiProvider for RllmProvider {
-    fn name(&self) -> &str {
-        "rllm"
-    }
-    fn display_name(&self) -> &str {
-        "rllm (unified)"
-    }
-    fn execute(&self, _message: &str, _on_line: &dyn Fn(String)) -> Result<(), String> {
-        Err("RllmProvider 不支持 execute()，请使用 Agent Loop (chat)".to_string())
-    }
-    fn is_available(&self) -> bool {
-        true
     }
 }
 
@@ -365,6 +369,45 @@ mod tests {
         );
         assert_eq!(RllmProtocol::Google.to_backend(), LLMBackend::Google);
         assert_eq!(RllmProtocol::Ollama.to_backend(), LLMBackend::Ollama);
+    }
+
+    #[test]
+    fn normalize_base_url_appends_trailing_slash() {
+        // 无尾部斜杠 → 自动补全
+        assert_eq!(
+            normalize_base_url("https://ark.cn-beijing.volces.com/api/v3"),
+            "https://ark.cn-beijing.volces.com/api/v3/"
+        );
+        assert_eq!(
+            normalize_base_url("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/"
+        );
+        assert_eq!(normalize_base_url("https://api.deepseek.com"), "https://api.deepseek.com/");
+        // 已有尾部斜杠 → 去重后保留一个
+        assert_eq!(
+            normalize_base_url("https://ark.cn-beijing.volces.com/api/v3/"),
+            "https://ark.cn-beijing.volces.com/api/v3/"
+        );
+        assert_eq!(
+            normalize_base_url("https://api.openai.com/v1//"),
+            "https://api.openai.com/v1/"
+        );
+        // 多斜杠 → trim 后补一个
+        assert_eq!(
+            normalize_base_url("https://example.com/api///"),
+            "https://example.com/api/"
+        );
+        // L2：带 query 的 URL → 斜杠加在路径与 query 之间
+        assert_eq!(
+            normalize_base_url("https://example.com/v1?key=abc"),
+            "https://example.com/v1/?key=abc"
+        );
+        assert_eq!(
+            normalize_base_url("https://example.com/v1/?key=abc"),
+            "https://example.com/v1/?key=abc"
+        );
+        // 空字符串 → 原样返回空（调用方已判空，防御性保证）
+        assert_eq!(normalize_base_url(""), "");
     }
 
     #[test]

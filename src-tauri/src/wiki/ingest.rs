@@ -1,4 +1,5 @@
-use crate::adapter::{first_available_provider, run_provider_capture};
+use crate::agent::{call_ai_text, StreamEvent};
+use crate::db::AppState;
 use crate::fs::validate_path;
 use crate::wiki::index::validate_wiki_root;
 use crate::wiki::types::IngestResult;
@@ -36,10 +37,12 @@ struct IngestAiOutput {
 /// 执行 ingest：读取原始资料，调用 AI 编译成 wiki 页面
 ///
 /// # 参数
+/// - `state`: Tauri AppState，用于读取 AI Provider 配置
 /// - `source_path`: 原始资料路径（raw/ 中的文件）
 /// - `workspace_root`: 工作区根目录
 /// - `on_progress`: 可选的进度回调（流式输出 AI 思考过程）
 pub async fn ingest_source(
+    state: &AppState,
     source_path: &str,
     workspace_root: &Path,
     on_progress: Option<Arc<dyn Fn(String) + Send + Sync>>,
@@ -92,14 +95,19 @@ pub async fn ingest_source(
         prompt.len()
     );
 
-    // 6. 调用 AI Provider
-    let provider = first_available_provider().ok_or_else(|| {
-        log::error!("[wiki] ingest failed: stage=ai_call error=no provider available");
-        "No AI provider available. Install claude/codex/opencode/gemini CLI.".to_string()
-    })?;
-    log::info!("[wiki] ingest: stage=ai_call provider={}", provider.name());
+    // 6. 调用 AI Provider（HTTP 内嵌 agent，无 CLI 回退）
+    // 适配 on_progress: Fn(String) → Fn(StreamEvent)，仅 TextDelta 触发回调
+    let on_delta: Option<Arc<dyn Fn(StreamEvent) + Send + Sync>> =
+        on_progress.map(|cb| -> Arc<dyn Fn(StreamEvent) + Send + Sync> {
+            Arc::new(move |ev: StreamEvent| {
+                if let StreamEvent::TextDelta(s) = ev {
+                    cb(s);
+                }
+            })
+        });
+    log::info!("[wiki] ingest: stage=ai_call via http_provider");
 
-    let ai_output_raw = run_provider_capture(provider, &prompt, on_progress)
+    let ai_output_raw = call_ai_text(state, &prompt, None, on_delta)
         .await
         .map_err(|e| {
             log::error!("[wiki] ingest failed: stage=ai_call error={}", e);

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   getProjectProgress,
   getPhases, createPhase, deletePhase, updatePhase,
@@ -144,13 +144,6 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
   useEffect(() => {
     loadData();
   }, [loadData]);
-
-  // 首次加载后自动展开第一个阶段（独立 effect，避免 loadData 依赖 expandedPhases）
-  useEffect(() => {
-    if (phases.length > 0 && expandedPhases.size === 0) {
-      setExpandedPhases(new Set([phases[0].id]));
-    }
-  }, [phases, expandedPhases.size]);
 
   // ── Phase CRUD ──
   async function handleAddPhase() {
@@ -397,6 +390,29 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
     return true;
   }
 
+  // ── Filter auto-reveal ──
+  // 筛选条件变化时，一次性把匹配的阶段展开以揭示命中项；之后用户可自由收起，
+  // 不会像「派生条件 OR 用户状态」那样形成收不起的闭环。用 ref 记忆上次签名，
+  // 避免数据重载（phases 变化）时重复撑开用户已收起的阶段。
+  const lastFilterSig = useRef<string | null>(null);
+  useEffect(() => {
+    const sig = `${selectedTags.join(',')}|${statusFilter.join(',')}|${priorityFilter.join(',')}|${assigneeFilter.join(',')}|${keyword}|${sortBy}`;
+    if (activeFilterCount === 0) {
+      lastFilterSig.current = null;
+      return;
+    }
+    if (sig === lastFilterSig.current) return;
+    lastFilterSig.current = sig;
+    setExpandedPhases((prev) => {
+      const next = new Set(prev);
+      for (const phase of phases) {
+        const phaseHasMatch = phase.mains.some((m) => m.subs.some(subMatchesFilters));
+        if (phaseHasMatch) next.add(phase.id);
+      }
+      return next;
+    });
+  }, [selectedTags, statusFilter, priorityFilter, assigneeFilter, keyword, sortBy, activeFilterCount, phases, subMatchesFilters]);
+
   return (
     <div className="view-section active">
       {/* Header */}
@@ -550,9 +566,7 @@ export default function ProjectDetail({ projectId, onBack }: ProjectDetailProps)
               </div>
             ) : (
               phases.map((phase) => {
-                const isFiltered = activeFilterCount > 0;
-                const phaseHasMatch = phase.mains.some((m) => m.subs.some(subMatchesFilters));
-                const isExpanded = expandedPhases.has(phase.id) || (isFiltered && phaseHasMatch);
+                const isExpanded = expandedPhases.has(phase.id);
                 const stats = getPhaseStats(phase);
                 const phasePct = stats.total === 0 ? 0 : (stats.completed / stats.total) * 100;
                 return (

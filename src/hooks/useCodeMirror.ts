@@ -63,99 +63,60 @@ export interface UseCodeMirrorResult {
 }
 
 /**
- * 内容驱动的 CodeMirror 核心 Hook（与文件加载解耦）。
+ * 统一的 CodeMirror 编辑器 Hook，同时支持两种内容来源：
  *
- * 适用于「内容由父组件通过 IPC / 状态注入」的场景（如知识库笔记），
- * 与按文件路径读盘的 `useCodeMirror` 互为补充。
+ * - **文件模式**（`filePath` 提供）：挂载时从磁盘读取该文件内容；`filePath`
+ *   变化（切换文件）时自动重载。适用于写作室等「任意文件」场景。
+ * - **内容模式**（`content` + `contentKey`）：挂载时以 `content` 初始化；
+ *   当 `contentKey` 变化（如切换笔记）时，将整篇文档重置为最新 `content`，
+ *   且**不触发** `onContentChange`（避免把重置误判为脏编辑）。适用于知识笔记。
  *
- * 生命周期：
- * - 挂载时以 `initialContent` 初始化一次编辑器；
- * - 之后内容变更通过返回的 `setContent` 显式写入（覆盖整篇）；
- * - 编辑器内每次改动经 `onContentChange` 上报（父组件据此标记 dirty）。
+ * 编辑器底层配置（扩展、主题）两者完全一致，仅内容来源不同；统一后
+ * 知识笔记与写作室共用同一内核，消除重复。
  */
-export function useCodeMirrorEditor(options: {
-  /** 初始文档内容（仅挂载时使用一次）。 */
-  initialContent?: string;
-  /** 编辑器内容变更回调。 */
+export function useUnifiedCodeMirror(options: {
+  /** 文件模式：提供则从磁盘读取并写入该路径（null 时不进入文件模式）。 */
+  filePath?: string | null;
+  /** 内容模式：初始文档内容（仅在挂载 / contentKey 变化时作为重置目标）。 */
+  content?: string;
+  /** 内容模式：重置触发器（变化时把文档覆盖为最新 content）。 */
+  contentKey?: string | number | null;
+  /** 编辑器内容变更回调（用户编辑时调用，重置时不调用）。 */
   onContentChange?: (content: string) => void;
-}): UseCodeMirrorResult & { setContent: (content: string) => void } {
-  const { initialContent = '', onContentChange } = options;
+}): UseCodeMirrorResult {
+  const { filePath, content = '', contentKey = null, onContentChange } = options;
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onContentChangeRef = useRef(onContentChange);
   onContentChangeRef.current = onContentChange;
+  const contentRef = useRef(content);
+  contentRef.current = content;
+  // 重置文档期间抑制 updateListener，避免误触发 onContentChange → dirty
+  const suppressRef = useRef(false);
+
+  const buildState = useCallback(
+    (doc: string) =>
+      EditorState.create({
+        doc,
+        extensions: [
+          basicSetup,
+          markdown({ base: markdownLanguage }),
+          keymap.of([...defaultKeymap, ...historyKeymap]),
+          editorTheme,
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged && !suppressRef.current) {
+              onContentChangeRef.current?.(update.state.doc.toString());
+            }
+          }),
+          history(),
+          EditorView.lineWrapping,
+        ],
+      }),
+    [],
+  );
 
   useEffect(() => {
     if (!editorRef.current) return;
-    if (viewRef.current) {
-      viewRef.current.destroy();
-      viewRef.current = null;
-    }
-
-    const updateListener = EditorView.updateListener.of((update) => {
-      if (update.docChanged) {
-        onContentChangeRef.current?.(update.state.doc.toString());
-      }
-    });
-
-    const state = EditorState.create({
-      doc: initialContent,
-      extensions: [
-        basicSetup,
-        markdown({ base: markdownLanguage }),
-        keymap.of([...defaultKeymap, ...historyKeymap]),
-        editorTheme,
-        updateListener,
-        history(),
-        EditorView.lineWrapping,
-      ],
-    });
-    const view = new EditorView({ state, parent: editorRef.current });
-    viewRef.current = view;
-
-    return () => {
-      view.destroy();
-      if (viewRef.current === view) viewRef.current = null;
-    };
-    // 仅在挂载时初始化一次；initialContent 变化不应重建编辑器
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  /** 覆盖整篇文档内容（不触发 onContentChange 之外的状态重置由父组件负责）。 */
-  const setContent = useCallback((content: string) => {
-    const view = viewRef.current;
-    if (!view) return;
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: content },
-    });
-  }, []);
-
-  const insertMd = useCallback((before: string, after = '') => {
-    insertMarkdown(viewRef.current, before, after);
-  }, []);
-
-  return { editorRef, viewRef, insertMd, setContent };
-}
-
-/**
- * CodeMirror 编辑器 Hook：加载文件、初始化编辑器、提供插入工具。
- * 调用方通过 onContentChange 接收内容变更，自行处理保存逻辑。
- * @param filePath 文件路径（null 时不初始化编辑器）
- * @param onContentChange 内容变更回调（内容变化时调用）
- */
-export function useCodeMirror(
-  filePath: string | null,
-  onContentChange?: (content: string) => void,
-): UseCodeMirrorResult {
-  const editorRef = useRef<HTMLDivElement>(null);
-  const viewRef = useRef<EditorView | null>(null);
-  // 用 ref 存储最新回调，避免回调变化导致编辑器重建
-  const onContentChangeRef = useRef(onContentChange);
-  onContentChangeRef.current = onContentChange;
-
-  useEffect(() => {
-    if (!filePath || !editorRef.current) return;
-
     let cancelled = false;
     // 销毁前一个编辑器实例
     if (viewRef.current) {
@@ -163,46 +124,28 @@ export function useCodeMirror(
       viewRef.current = null;
     }
 
-    async function init() {
-      let text = '';
-      try {
-        text = await readTextFile(filePath!);
-      } catch (e) {
-        logger.warn('[useCodeMirror] file read failed:', filePath, e);
-        text = '';
-      }
-      if (cancelled) return;
+    const mount = (doc: string) => {
+      if (cancelled || !editorRef.current) return;
+      viewRef.current = new EditorView({ state: buildState(doc), parent: editorRef.current });
+    };
 
-      const updateListener = EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
-          const newContent = update.state.doc.toString();
-          onContentChangeRef.current?.(newContent);
+    if (filePath) {
+      // 文件模式：异步读盘后挂载
+      (async () => {
+        let text = '';
+        try {
+          text = await readTextFile(filePath);
+        } catch (e) {
+          logger.warn('[useUnifiedCodeMirror] file read failed:', filePath, e);
+          text = '';
         }
-      });
-
-      const state = EditorState.create({
-        doc: text,
-        extensions: [
-          basicSetup,
-          markdown({ base: markdownLanguage }),
-          keymap.of([...defaultKeymap, ...historyKeymap]),
-          editorTheme,
-          updateListener,
-          history(),
-          EditorView.lineWrapping,
-        ],
-      });
-      const view = new EditorView({ state, parent: editorRef.current! });
-      if (!cancelled) {
-        viewRef.current = view;
-      } else {
-        view.destroy();
-      }
+        mount(text);
+      })();
+    } else {
+      // 内容模式：直接以初始内容挂载（首次或 contentKey 变化导致的重载）
+      mount(contentRef.current);
     }
 
-    init();
-
-    // 卸载或 filePath 变化时：取消异步初始化并销毁编辑器实例，避免内存泄漏
     return () => {
       cancelled = true;
       if (viewRef.current) {
@@ -210,7 +153,7 @@ export function useCodeMirror(
         viewRef.current = null;
       }
     };
-  }, [filePath]);
+  }, [filePath, contentKey, buildState]);
 
   const insertMd = useCallback((before: string, after = '') => {
     insertMarkdown(viewRef.current, before, after);

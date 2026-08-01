@@ -99,20 +99,14 @@
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-/* ── CLI Row ──────────────────────────────────────────── */
+/* ── 通用行容器（按钮行等）── */
 .cli-row {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
-.cli-path {
-  font-size: 11px;
-  font-family: var(--font-mono);
-  color: var(--muted);
-}
-
-/* ── CLI Status Badge ─────────────────────────────────── */
+/* ── 状态徽章（MCP 等）── */
 .status-badge {
   font-size: 11px;
   font-weight: 600;

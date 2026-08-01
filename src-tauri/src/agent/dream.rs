@@ -4,20 +4,19 @@
 // source_file 字段标记为 "dream"，前端 Memory 模块自然可见。
 //
 // 设计原则：
-// - 复用 RllmProvider / first_available_provider / run_provider_capture（DRY）
+// - 复用 `agent::call_ai_text` / `agent::read_http_config`（DRY，统一 HTTP 入口）
 // - 后台 watcher 模式参考 sentinel.rs（tokio::spawn + interval）
 // - AI 输出 JSON 容错解析参考 wiki/ingest.rs 的 parse_ai_output 模式
 // - learnings 写入与 dream_last_seq 更新在同一事务内（避免部分写入后重复处理）
 // - AI 不可用 / 返回非 JSON 时降级为空数组，不 panic，不写入错误数据
 
-use crate::adapter::{
-    first_available_provider, run_provider_capture, RllmProvider, RllmProviderConfig,
-};
 use crate::db::AppState;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
+use tokio::sync::Mutex as AsyncMutex;
 
 // ═══════════════════════════════════════════════════════════
 // 常量
@@ -34,6 +33,15 @@ const MIN_MESSAGES_TO_PROCESS: usize = 10;
 
 /// 默认 Dream 检查间隔（秒）— 与 sleep 配合，避免配置变更时长时间不响应。
 const DEFAULT_TICK_SECONDS: u64 = 60;
+
+/// 全局互斥锁：串行化 `run_dream_cycle`（H4）。
+/// 前端 `trigger_dream` 与后台 watcher 可能同时触发，若不互斥，两者会读到相同
+/// `dream_last_seq`、加载同一批消息并重复写入 learnings（表无唯一约束）。
+static DREAM_CYCLE_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+
+fn dream_cycle_lock() -> &'static AsyncMutex<()> {
+    DREAM_CYCLE_LOCK.get_or_init(|| AsyncMutex::new(()))
+}
 
 // ═══════════════════════════════════════════════════════════
 // 配置与状态结构
@@ -416,57 +424,11 @@ fn save_learnings_with_progress(
 // AI Provider 调用
 // ═══════════════════════════════════════════════════════════
 
-/// 从 settings 读取 HTTP Provider 配置。委托 `agent::read_http_config` 共享实现。
-/// T2：返回 rllm 统一配置 `RllmProviderConfig`。
-fn read_http_config(state: &AppState) -> Option<RllmProviderConfig> {
-    crate::agent::read_http_config(state)
-}
-
-/// 调用 AI Provider 返回原始文本。优先 HTTP Provider（与 Agent Loop 一致），
-/// 不可用时回退到 CLI Provider（first_available_provider + run_provider_capture）。
+/// 调用 AI Provider 返回原始文本。委托 `agent::call_ai_text` 统一 HTTP 入口。
+/// dream 无 system 提示、无流式回调，参数固定为 None。
 async fn call_ai(app: &AppHandle, prompt: &str) -> Result<String, String> {
     let state = app.state::<AppState>();
-    // 1. 尝试 rllm 统一 Provider（与 Agent Loop 一致）
-    if let Some(cfg) = read_http_config(&state) {
-        let provider_id = cfg.provider_id.clone();
-        // system 在构建期注入；dream 无 system 提示，传 None
-        let provider = RllmProvider::new(cfg, None).map_err(|e| {
-            log::error!("[dream] RllmProvider::new failed: error={}", e);
-            e
-        })?;
-        let messages = vec![crate::agent::types::Message::user(prompt.to_string())];
-        let on_delta = |ev: crate::agent::types::StreamEvent| {
-            if let crate::agent::types::StreamEvent::TextDelta(_) = ev {}
-        };
-        // U4：chat() 返回 (text, tool_calls, Option<Usage>)，dream 不使用工具，丢弃 tool_calls 与 usage
-        let (text, _tool_calls, _usage) = provider
-            .chat(&messages, "", &[], &on_delta)
-            .await
-            .map_err(|e| {
-                log::error!("[dream] RllmProvider.chat failed: error={}", e);
-                e
-            })?;
-        log::info!(
-            "[dream] AI call via rllm: provider={} bytes={}",
-            provider_id,
-            text.len()
-        );
-        return Ok(text);
-    }
-    // 2. 回退到 CLI Provider
-    let provider = first_available_provider().ok_or_else(|| {
-        log::warn!("[dream] no AI provider available");
-        "No AI provider available. Configure HTTP provider or install claude/codex/gemini CLI."
-            .to_string()
-    })?;
-    let raw = run_provider_capture(provider, prompt, None)
-        .await
-        .map_err(|e| {
-            log::error!("[dream] run_provider_capture failed: error={}", e);
-            e
-        })?;
-    log::info!("[dream] AI call via CLI: bytes={}", raw.len());
-    Ok(raw)
+    crate::agent::call_ai_text(&state, prompt, None, None).await
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -484,6 +446,9 @@ async fn call_ai(app: &AppHandle, prompt: &str) -> Result<String, String> {
 /// 6. 事务写入 learnings + 更新 dream_last_seq + dream_last_run_at
 /// 7. 返回写入数量
 pub async fn run_dream_cycle(app: &AppHandle) -> Result<u32, String> {
+    // H4：并发互斥——trigger_dream 与后台 watcher 可能同时触发 run_dream_cycle，
+    // 串行化避免同一批消息被重复整合为 learnings（learnings 表无唯一约束）。
+    let _cycle_guard = dream_cycle_lock().lock().await;
     let start = std::time::Instant::now();
     log::info!("[dream] run_dream_cycle: start");
 
@@ -596,7 +561,9 @@ pub async fn run_dream_cycle(app: &AppHandle) -> Result<u32, String> {
 /// 配置变更（开关 / 间隔）在下个 tick 立即生效（无需重启）。
 pub fn start_dream_watcher(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut last_run: Option<std::time::Instant> = None;
+        // L9：last_run 初始化为 now，避免应用重启后 watcher 立即消耗一次 AI 调用；
+        // 首个间隔期满后才触发首次整合。
+        let mut last_run: Option<std::time::Instant> = Some(std::time::Instant::now());
         let tick = Duration::from_secs(DEFAULT_TICK_SECONDS);
         loop {
             tokio::time::sleep(tick).await;
@@ -1157,7 +1124,7 @@ mod tests {
     fn test_read_http_config_returns_none_when_missing() {
         let conn = setup();
         let state = make_state(conn);
-        assert!(read_http_config(&state).is_none());
+        assert!(crate::agent::read_http_config(&state).is_none());
     }
 
     #[test]
@@ -1175,7 +1142,7 @@ mod tests {
         )
         .unwrap();
         let state = make_state(conn);
-        let cfg = read_http_config(&state).expect("应返回 Some");
+        let cfg = crate::agent::read_http_config(&state).expect("应返回 Some");
         assert_eq!(cfg.provider_id, "openai");
         assert_eq!(cfg.api_key, "sk-test");
         assert_eq!(cfg.model, "gpt-5.5");
@@ -1197,7 +1164,7 @@ mod tests {
         )
         .unwrap();
         let state = make_state(conn);
-        assert!(read_http_config(&state).is_none());
+        assert!(crate::agent::read_http_config(&state).is_none());
     }
 
     // ── 集成测试（需真实 AI Provider，标记 #[ignore]）──

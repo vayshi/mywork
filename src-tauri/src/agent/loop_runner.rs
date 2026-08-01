@@ -13,9 +13,9 @@
 //    f. messages.push(assistant_with_tool_calls)
 //    g. messages.push(tool_result)
 //    h. max_iterations 检查
-// 5. 若 HTTP 不可用，回退到 CLI Provider 单次 execute
+// 5. HTTP 不可用时直接 emit 错误提示（已完全移除 CLI 子系统）
 
-use crate::adapter::{first_available_provider, RllmProvider, RllmProviderConfig};
+use crate::adapter::{RllmProvider, RllmProviderConfig};
 use crate::agent::tools;
 use crate::agent::tools::DispatchOutcome;
 use crate::agent::types::capability;
@@ -30,6 +30,25 @@ const MAX_ITERATIONS: usize = 8;
 
 /// U4：tool_calls_log 表 result 字段最大字符数（截断防止日志表膨胀）。
 const TOOL_CALL_RESULT_MAX_CHARS: usize = 500;
+
+/// M1：单轮 LLM 返回的最大工具调用数（超出丢弃，防止 messages 无界膨胀回灌 LLM）。
+const MAX_TOOL_CALLS_PER_ITER: usize = 10;
+
+/// M3：注入 LLM 上下文的工具结果最大字符数（超出截断并标注，防止超大结果撑爆上下文）。
+const TOOL_RESULT_MAX_CHARS_FOR_LLM: usize = 4000;
+
+/// 按 char 边界截断工具结果用于回灌 LLM（避免切断 UTF-8 多字节字符）。
+fn clamp_tool_result(s: &str) -> String {
+    let char_count = s.chars().count();
+    if char_count <= TOOL_RESULT_MAX_CHARS_FOR_LLM {
+        return s.to_string();
+    }
+    let truncated: String = s.chars().take(TOOL_RESULT_MAX_CHARS_FOR_LLM).collect();
+    format!(
+        "{}\n…[已截断：共 {} 字符，仅展示前 {} 字符]…",
+        truncated, char_count, TOOL_RESULT_MAX_CHARS_FOR_LLM
+    )
+}
 
 /// U4：纯文本响应（无 tool_call）时写入 tool_calls_log 的 tool_name 占位符。
 const TEXT_RESPONSE_TOOL_NAME: &str = "(text_response)";
@@ -127,62 +146,35 @@ fn filter_tools_by_capability(tools: &[ToolSpec], user_msg: &str) -> Vec<ToolSpe
         .collect()
 }
 
-/// settings 表中存储飞书应用配置的 key（与 tools.rs、commands/system.rs 保持一致）。
-const FEISHU_CONFIG_KEY: &str = "feishu_app_config";
-
 /// Agent Loop 入口。
 ///
-/// 优先走 HTTP API + Agent Loop；若 HTTP 配置不可用，回退到 CLI Provider。
+/// 仅走 HTTP API + Agent Loop；HTTP 配置不可用时 emit 错误提示并返回。
 pub async fn run(app: &AppHandle, user_msg: &str) -> Result<(), String> {
     log::info!("[agent] loop run: start msg_len={}", user_msg.len());
     let state = app.state::<AppState>();
 
-    // 尝试读取 HTTP 配置
-    let http_config = read_http_config(&state);
-
-    if let Some(cfg) = http_config {
-        // 走 Agent Loop
-        run_agent_loop(app, &state, &cfg, user_msg).await
-    } else {
-        // 回退到 CLI Provider
-        run_cli_fallback(app, user_msg).await
-    }
-}
-
-/// 从 settings 表读取 HTTP Provider 配置。委托 `agent::read_http_config` 共享实现。
-///
-/// 返回 None 的情况：
-/// - 无 ai_provider_config 记录
-/// - api_key 或 model 为空
-/// - protocol 字段无法识别
-fn read_http_config(state: &AppState) -> Option<RllmProviderConfig> {
-    crate::agent::read_http_config(state)
+    // 读取 HTTP 配置；不可用时直接提示用户配置（无 CLI 回退）
+    let cfg = match crate::agent::read_http_config(&state) {
+        Some(c) => c,
+        None => {
+            log::warn!("[agent] no HTTP provider configured");
+            emit_text(app, "未配置 AI Provider，请在设置中配置 HTTP Provider。").await?;
+            return Ok(());
+        }
+    };
+    run_agent_loop(app, &state, &cfg, user_msg).await
 }
 
 /// 从 settings 表读取飞书配置是否有效（app_id + app_secret 均非空）。
 ///
 /// 用于决定 Agent Loop 是否注册 3 个飞书工具。
-/// 读取或解析失败时返回 false（保守策略：不注册飞书工具，避免 Agent 调用必然失败的工具）。
+/// 委托 `tools::read_feishu_config`（M8：消除两处重复实现）；读取/解析失败时
+/// 返回 false（保守策略：不注册飞书工具，避免 Agent 调用必然失败的工具）。
 fn read_feishu_enabled(state: &AppState) -> bool {
-    let db = match state.db.lock() {
-        Ok(db) => db,
-        Err(_) => return false,
-    };
-    let json: String = db
-        .query_row(
-            "SELECT value FROM settings WHERE key=?1",
-            params![FEISHU_CONFIG_KEY],
-            |r| r.get(0),
-        )
-        .unwrap_or_default();
-    if json.is_empty() {
-        return false;
+    match crate::agent::tools::read_feishu_config(state) {
+        Ok(cfg) => cfg.is_valid(),
+        Err(_) => false,
     }
-    let cfg: crate::adapter::feishu::FeishuConfig = match serde_json::from_str(&json) {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    cfg.is_valid()
 }
 
 /// 加载历史消息的最大条数（避免上下文爆炸）。
@@ -215,6 +207,11 @@ async fn run_agent_loop(
     let history_len = messages.len();
     messages.push(Message::user(user_msg));
 
+    // 3-4. Agent Loop
+    // H1 修复：loop 主体包进 async block 收集结果。无论循环成功还是中途失败
+    // （provider.chat 错误 / emit 失败 / 工具错误），最后都统一保存已产生的消息，
+    // 避免整轮对话上下文丢失。
+    let loop_result: Result<(), String> = (async {
     // 3. emit "Thinking" 提示
     emit_text(app, &format!("Thinking ({}...)", display_name)).await?;
 
@@ -293,6 +290,18 @@ async fn run_agent_loop(
             break;
         }
 
+        // M1：限制每轮工具调用数量，防止 messages 无界膨胀
+        let tool_calls = if tool_calls.len() > MAX_TOOL_CALLS_PER_ITER {
+            log::warn!(
+                "[agent] truncating tool_calls: count={} cap={}",
+                tool_calls.len(),
+                MAX_TOOL_CALLS_PER_ITER
+            );
+            tool_calls[..MAX_TOOL_CALLS_PER_ITER].to_vec()
+        } else {
+            tool_calls
+        };
+
         // 有工具调用，追加 assistant 消息（含 tool_calls）
         messages.push(Message::assistant_with_tool_calls(
             &text,
@@ -318,7 +327,9 @@ async fn run_agent_loop(
                         result.len(),
                         outcome.duration_ms
                     );
-                    messages.push(Message::tool_result(&call.id, result, &call.name));
+                    // M3：注入 LLM 前截断超大工具结果，防止撑爆上下文
+                    let result_for_llm = clamp_tool_result(result);
+                    messages.push(Message::tool_result(&call.id, &result_for_llm, &call.name));
                 }
                 Err(e) => {
                     log::error!(
@@ -346,8 +357,10 @@ async fn run_agent_loop(
         );
         // 继续循环，让 LLM 基于工具结果继续生成
     }
+    Ok(())
+    }).await;
 
-    // 5. 持久化本次新增的消息（跳过历史部分）
+    // 5. 持久化本次新增的消息（跳过历史部分）——无论 loop 成功/失败均保存（H1）
     let new_messages = &messages[history_len..];
     if let Ok(mut db) = state.db.lock() {
         crate::commands::chat::save_messages(&mut db, new_messages);
@@ -355,61 +368,12 @@ async fn run_agent_loop(
         log::warn!("[agent] failed to lock db for saving messages");
     }
     log::info!(
-        "[agent] loop complete: total_messages={} new_messages={}",
+        "[agent] loop complete: total_messages={} new_messages={} loop_ok={}",
         messages.len(),
-        new_messages.len()
+        new_messages.len(),
+        loop_result.is_ok()
     );
-    Ok(())
-}
-
-/// 回退到 CLI Provider 的单次调用。
-///
-/// 优先读 `active_provider` settings 选择用户指定的 CLI Provider；
-/// 若未设置或不可用，回退到 `first_available_provider()`。
-async fn run_cli_fallback(app: &AppHandle, user_msg: &str) -> Result<(), String> {
-    let provider = {
-        let state = app.state::<AppState>();
-        let db = state.db.lock().ok();
-        let active_name = db
-            .as_ref()
-            .and_then(|conn| {
-                crate::db::get_setting_sync(conn, "active_provider")
-                    .ok()
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or_default();
-        if !active_name.is_empty() {
-            // 在 build_providers 中查找匹配的 provider
-            crate::adapter::build_providers()
-                .into_iter()
-                .find(|p| p.name().to_lowercase() == active_name.to_lowercase() && p.is_available())
-        } else {
-            None
-        }
-    }
-    .or_else(first_available_provider);
-
-    if let Some(provider) = provider {
-        log::info!("[agent] cli fallback: provider={}", provider.display_name());
-        emit_text(app, &format!("Thinking ({}...)", provider.display_name())).await?;
-        let a = app.clone();
-        let msg = user_msg.to_string();
-        tokio::task::spawn_blocking(move || {
-            let _ = provider.execute(&msg, &|line| {
-                let _ = a.emit("chat-stream", line);
-            });
-        })
-        .await
-        .map_err(|e| format!("{}", e))?;
-    } else {
-        log::warn!("[agent] no provider available");
-        emit_text(
-            app,
-            "未配置 AI。请在设置页配置 API Key，或安装 claude/codex/gemini CLI。",
-        )
-        .await?;
-    }
-    Ok(())
+    loop_result
 }
 
 /// U4：把一次 LLM 调用产生的 tool_calls 与 usage 写入 tool_calls_log 表。
@@ -669,7 +633,7 @@ mod tests {
     #[test]
     fn test_read_http_config_empty() {
         let state = test_state();
-        let config = read_http_config(&state);
+        let config = crate::agent::read_http_config(&state);
         assert!(config.is_none());
     }
 
@@ -690,7 +654,7 @@ mod tests {
             )
             .unwrap();
         }
-        let config = read_http_config(&state);
+        let config = crate::agent::read_http_config(&state);
         assert!(config.is_some());
         let cfg = config.unwrap();
         assert_eq!(cfg.provider_id, "openai");
@@ -718,7 +682,7 @@ mod tests {
             )
             .unwrap();
         }
-        let config = read_http_config(&state);
+        let config = crate::agent::read_http_config(&state);
         assert!(config.is_none());
     }
 
@@ -739,7 +703,7 @@ mod tests {
             )
             .unwrap();
         }
-        let config = read_http_config(&state);
+        let config = crate::agent::read_http_config(&state);
         assert!(config.is_none());
     }
 
@@ -905,6 +869,31 @@ mod tests {
                 .iter()
                 .any(|t| t.capability == capability::DESTRUCTIVE),
             "空消息不应触发 destructive"
+        );
+    }
+
+    /// M4：create_kb_note 应归 RESEARCH（append-only），默认场景下 agent 可新建笔记。
+    #[test]
+    fn test_create_kb_note_visible_by_default() {
+        let tools = crate::agent::tools::builtin_tools();
+        let create = tools
+            .iter()
+            .find(|t| t.name == "create_kb_note")
+            .expect("create_kb_note 应已注册");
+        assert_eq!(
+            create.capability, capability::RESEARCH,
+            "create_kb_note 不应归 DESTRUCTIVE（append-only 最低风险）"
+        );
+        // 无破坏性关键词的自然语言（如「记一条笔记」）下工具必须可见
+        let filtered = filter_tools_by_capability(&tools, "帮我记一条笔记");
+        assert!(
+            filtered.iter().any(|t| t.name == "create_kb_note"),
+            "默认场景下 agent 应能调用 create_kb_note"
+        );
+        // 破坏性工具仍被剔除
+        assert!(
+            !filtered.iter().any(|t| t.name == "delete_kb_note"),
+            "delete_kb_note 仍应默认剔除"
         );
     }
 

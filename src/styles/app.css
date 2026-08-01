@@ -122,7 +122,7 @@
   text-align: left;
 }
 
-/* ── Sidebar Chat (CLI) ───────────────────────────────── */
+/* ── Sidebar Chat（Agent 对话）── */
 .sidebar-chat {
   border-top: 1px solid var(--border);
   background: linear-gradient(180deg, var(--bg) 0%, color-mix(in oklch, var(--bg) 80%, var(--accent-soft)) 100%);

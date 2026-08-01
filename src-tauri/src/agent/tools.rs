@@ -174,7 +174,9 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "create_kb_note".into(),
-            capability: capability::DESTRUCTIVE.into(),
+            // M4 修正：新建笔记是 append-only 最低风险操作（T4 文档 §10 第一批必做），
+            // 不应归 DESTRUCTIVE——否则默认场景（无破坏性关键词）下 agent 无法新建笔记。
+            capability: capability::RESEARCH.into(),
             description: "新建一篇知识库笔记（append-only，最低风险）。body 可含 Markdown，可选 title/tags。"
                 .into(),
             parameters: serde_json::json!({
@@ -266,7 +268,7 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                     },
                     "new_title": {
                         "type": "string",
-                        "description": "新标题（非空；会同步改写 .md 文件名"
+                        "description": "新标题（非空；会同步改写 .md 文件名）"
                     }
                 },
                 "required": ["id", "new_title"]
@@ -578,7 +580,7 @@ fn dispatch_search_kb(state: &AppState, args: serde_json::Value) -> Result<Strin
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(5);
+    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(5).clamp(1, 50);
     let hits = search_business_kb_impl(state, query, Some(limit))?;
     serde_json::to_string(&ToolResult {
         success: true,
@@ -595,10 +597,11 @@ fn dispatch_search_kb_notes(state: &AppState, args: serde_json::Value) -> Result
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    // M2：limit clamp 到 [1, 50]，防止 LLM 传负数（LIMIT -1 = 全表）或超大值
     let limit = args
         .get("limit")
         .and_then(|v| v.as_i64())
-        .map(|n| n as usize);
+        .map(|n| n.clamp(1, 50) as usize);
     let result = search_kb_notes_impl(state, &query, limit)?;
     serde_json::to_string(&ToolResult {
         success: true,
@@ -763,7 +766,8 @@ fn dispatch_rename_kb_tag(state: &AppState, args: serde_json::Value) -> Result<S
 
 /// 执行 list_projects 工具调用。
 fn dispatch_list_projects(state: &AppState, args: serde_json::Value) -> Result<String, String> {
-    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(20);
+    // M2：limit clamp 到 [1, 50]
+    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(20).clamp(1, 50);
     let db = state.db.lock().map_err(|e| e.to_string())?;
     let mut stmt = db
         .prepare("SELECT id, title, description, owner, due_date, progress, tags FROM projects ORDER BY created_at DESC LIMIT ?1")
@@ -880,7 +884,8 @@ fn dispatch_list_tasks(state: &AppState, args: serde_json::Value) -> Result<Stri
 
 /// 执行 list_recent_decisions 工具调用。
 fn dispatch_list_decisions(state: &AppState, args: serde_json::Value) -> Result<String, String> {
-    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10);
+    // M2：limit clamp 到 [1, 50]
+    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10).clamp(1, 50);
     let db = state.db.lock().map_err(|e| e.to_string())?;
     let mut stmt = db
         .prepare("SELECT id, title, rationale, status, created_at FROM decisions ORDER BY created_at DESC LIMIT ?1")
@@ -914,7 +919,8 @@ fn dispatch_list_decisions(state: &AppState, args: serde_json::Value) -> Result<
 ///
 /// 读取失败（DB 锁/查询失败）返回 Err；JSON 解析失败或配置缺失返回 Ok(默认空配置)。
 /// 默认空配置的 `is_valid()` 返回 false，调用方据此判断"feishu not configured"。
-fn read_feishu_config(state: &AppState) -> Result<FeishuConfig, String> {
+/// M8：`pub(crate)` 供 loop_runner 复用，消除两处重复实现。
+pub(crate) fn read_feishu_config(state: &AppState) -> Result<FeishuConfig, String> {
     let db = state.db.lock().map_err(|e| {
         log::error!("[agent] read_feishu_config db lock failed: error={}", e);
         e.to_string()
@@ -1007,7 +1013,7 @@ async fn dispatch_feishu_list_approvals(
         .get("user_id")
         .and_then(|v| v.as_str())
         .ok_or("user_id required")?;
-    let limit = args.get("limit").and_then(|v| v.as_i64()).map(|n| n as u32);
+    let limit = args.get("limit").and_then(|v| v.as_i64()).map(|n| n.clamp(1, 50) as u32);
 
     let config = require_feishu_config(state)?;
     let mut client = state.feishu_client.lock().await;
@@ -1130,7 +1136,8 @@ mod tests {
         assert_eq!(chat_names.len(), 5, "chat capability 应恰为 5 个业务工具");
     }
 
-    /// U1 Happy path：3 个只读笔记工具归 research。
+    /// M4：4 个笔记工具归 research（search/read/list/create；create 为 append-only 最低风险，
+    /// 不应归 destructive，否则默认场景 agent 无法新建笔记）。
     #[test]
     fn test_builtin_tools_research_capability() {
         let tools = builtin_tools();
@@ -1142,14 +1149,16 @@ mod tests {
         assert!(research_names.contains(&"search_kb_notes"));
         assert!(research_names.contains(&"read_kb_note"));
         assert!(research_names.contains(&"list_kb_notes"));
+        assert!(research_names.contains(&"create_kb_note"));
         assert_eq!(
             research_names.len(),
-            3,
-            "research capability 应恰为 3 个只读笔记工具"
+            4,
+            "research capability 应恰为 4 个笔记工具（含 create_kb_note）"
         );
     }
 
-    /// U1 Happy path：5 个破坏性工具归 destructive。
+    /// U1 Happy path：4 个破坏性工具归 destructive（edit/delete/rename/rename_tag；
+    /// M4：create_kb_note 已移出 destructive）。
     #[test]
     fn test_builtin_tools_destructive_capability() {
         let tools = builtin_tools();
@@ -1158,15 +1167,18 @@ mod tests {
             .filter(|t| t.capability == capability::DESTRUCTIVE)
             .map(|t| t.name.as_str())
             .collect();
-        assert!(destructive_names.contains(&"create_kb_note"));
+        assert!(
+            !destructive_names.contains(&"create_kb_note"),
+            "create_kb_note 不应归 destructive（append-only）"
+        );
         assert!(destructive_names.contains(&"edit_kb_note"));
         assert!(destructive_names.contains(&"delete_kb_note"));
         assert!(destructive_names.contains(&"rename_kb_note"));
         assert!(destructive_names.contains(&"rename_kb_tag"));
         assert_eq!(
             destructive_names.len(),
-            5,
-            "destructive capability 应恰为 5 个破坏性工具"
+            4,
+            "destructive capability 应恰为 4 个破坏性工具"
         );
     }
 

@@ -7,7 +7,7 @@
 // - kb_fts 集成：rebuild_kb_index 与单条 upsertBookmarkFts 双向维护
 
 use super::{new_id, Bookmark};
-use crate::adapter::first_available_provider;
+use crate::agent::call_ai_text;
 use crate::db::AppState;
 use rusqlite::params;
 use tauri::State;
@@ -741,9 +741,16 @@ pub async fn ai_tag_bookmark(
             &bookmark.description
         }
     );
-    let provider = first_available_provider()
-        .ok_or_else(|| "未检测到可用的本地 AI CLI（claude/codex/opencode/gemini）".to_string())?;
-    let raw = crate::adapter::run_provider_capture(provider, &prompt, None).await?;
+    let raw = call_ai_text(&state, &prompt, None, None)
+        .await
+        .map_err(|e| {
+            log::error!(
+                "[bookmarks] ai_tag_bookmark call_ai_text failed: id={} error={}",
+                id,
+                e
+            );
+            e
+        })?;
     let tags: Vec<String> = raw
         .lines()
         .map(|l| {
@@ -867,9 +874,16 @@ pub async fn ai_summarize_bookmark(
             &bookmark.notes
         }
     );
-    let provider = first_available_provider()
-        .ok_or_else(|| "未检测到可用的本地 AI CLI（claude/codex/opencode/gemini）".to_string())?;
-    let raw = crate::adapter::run_provider_capture(provider, &prompt, None).await?;
+    let raw = call_ai_text(&state, &prompt, None, None)
+        .await
+        .map_err(|e| {
+            log::error!(
+                "[bookmarks] ai_summarize_bookmark call_ai_text failed: id={} error={}",
+                id,
+                e
+            );
+            e
+        })?;
     if raw.trim().is_empty() {
         log::error!("[bookmarks] ai_summarize_bookmark empty summary: id={}", id);
         return Err("AI 未返回有效摘要".to_string());

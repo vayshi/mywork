@@ -161,41 +161,6 @@
   margin-top: 4px;
 }
 
-.kb3-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border, #2a2a33);
-}
-
-.kb3-toolbar-spacer {
-  flex: 1;
-}
-
-.btn-icon {
-  min-width: 34px;
-  height: 30px;
-  padding: 0 8px;
-  font-size: 13px;
-  background: var(--input-bg, #1c1c24);
-  border: 1px solid var(--border, #2a2a33);
-  color: var(--text, #e6e6ee);
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.btn-icon:hover {
-  border-color: var(--accent, #6c8cff);
-}
-
-.btn-icon.active {
-  background: var(--accent, #6c8cff);
-  color: #fff;
-  border-color: var(--accent, #6c8cff);
-}
-
 .kb3-key {
   font-size: 11px;
   color: var(--muted, #9a9aa8);
@@ -209,50 +174,3 @@
   white-space: nowrap;
 }
 
-.kb3-editor-wrap {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  margin-top: 12px;
-}
-
-/* CodeMirror 编辑器容器样式 */
-.kb3-editor {
-  outline: none;
-  min-height: 100%;
-  font-size: 14px;
-  line-height: 1.7;
-  color: var(--text, #e6e6ee);
-}
-
-.kb3-editor:focus {
-  outline: none;
-}
-
-.kb3-editor h1 { font-size: 1.7em; font-weight: 700; margin: 0.6em 0 0.3em; }
-.kb3-editor h2 { font-size: 1.4em; font-weight: 700; margin: 0.6em 0 0.3em; }
-.kb3-editor h3 { font-size: 1.15em; font-weight: 700; margin: 0.6em 0 0.3em; }
-.kb3-editor p { margin: 0.5em 0; }
-.kb3-editor ul, .kb3-editor ol { padding-left: 1.4em; margin: 0.5em 0; }
-.kb3-editor blockquote {
-  border-left: 3px solid var(--accent, #6c8cff);
-  margin: 0.6em 0;
-  padding: 0.2em 0.9em;
-  color: var(--muted, #9a9aa8);
-}
-.kb3-editor pre {
-  background: var(--input-bg, #1c1c24);
-  border-radius: 6px;
-  padding: 10px 12px;
-  overflow-x: auto;
-  font-size: 13px;
-}
-.kb3-editor code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  background: var(--input-bg, #1c1c24);
-  border-radius: 4px;
-  padding: 1px 5px;
-}
-.kb3-editor pre code { background: none; padding: 0; }
-.kb3-editor hr { border: none; border-top: 1px solid var(--border, #2a2a33); margin: 1em 0; }
-.kb3-editor a { color: var(--accent, #6c8cff); }

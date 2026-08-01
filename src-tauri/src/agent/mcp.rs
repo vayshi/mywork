@@ -34,6 +34,12 @@ pub const MCP_SERVERS_CONFIG_KEY: &str = "mcp_servers_config";
 pub const TRANSPORT_STDIO: &str = "stdio";
 pub const TRANSPORT_SSE: &str = "sse";
 
+/// MCP 握手（start）最大等待时间。防止卡死的子进程 / 网络端点挂起应用启动。
+const MCP_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// MCP 工具调用最大等待时间。防止挂起的 server 永久阻塞 agent loop，
+/// 也限制了 call_tool 持有 client 锁的时间上限（配合下方锁作用域注释）。
+const MCP_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// MCP Server 配置（单个 Server 的连接参数，持久化到 settings 表）。
 ///
 /// 序列化为 JSON 存储在 settings.mcp_servers_config 中（数组形式）。
@@ -131,18 +137,34 @@ impl McpServerConnection {
                         self.config.name, self.config.command, e
                     )
                 })?;
-                ().serve(transport).await.map_err(|e| {
-                    log::error!(
-                        "[mcp] start serve failed: name={} command={} error={}",
-                        self.config.name,
-                        self.config.command,
-                        e
-                    );
-                    format!(
-                        "MCP Server '{}' (命令: {}) 初始化握手失败: {}",
-                        self.config.name, self.config.command, e
-                    )
-                })?
+                // H2：握手包 timeout，防止卡死的子进程永久占用 start
+                tokio::time::timeout(MCP_HANDSHAKE_TIMEOUT, ().serve(transport))
+                    .await
+                    .map_err(|_| {
+                        log::warn!(
+                            "[mcp] start timeout: name={} command={}",
+                            self.config.name,
+                            self.config.command
+                        );
+                        format!(
+                            "MCP Server '{}' (命令: {}) 初始化握手超时（{}s）",
+                            self.config.name,
+                            self.config.command,
+                            MCP_HANDSHAKE_TIMEOUT.as_secs()
+                        )
+                    })?
+                    .map_err(|e| {
+                        log::error!(
+                            "[mcp] start serve failed: name={} command={} error={}",
+                            self.config.name,
+                            self.config.command,
+                            e
+                        );
+                        format!(
+                            "MCP Server '{}' (命令: {}) 初始化握手失败: {}",
+                            self.config.name, self.config.command, e
+                        )
+                    })?
             }
             TRANSPORT_SSE => {
                 if self.config.url.is_empty() {
@@ -153,18 +175,33 @@ impl McpServerConnection {
                 }
                 // from_uri 需要 `impl Into<Arc<str>>`，String 满足该约束（&String 不满足）
                 let transport = StreamableHttpClientTransport::from_uri(self.config.url.clone());
-                ().serve(transport).await.map_err(|e| {
-                    log::error!(
-                        "[mcp] start sse serve failed: name={} url={} error={}",
-                        self.config.name,
-                        self.config.url,
-                        e
-                    );
-                    format!(
-                        "MCP Server '{}' (URL: {}) 初始化握手失败: {}",
-                        self.config.name, self.config.url, e
-                    )
-                })?
+                // H2：sse 握手同样包 timeout（网络端点可能不可达/卡死）
+                tokio::time::timeout(MCP_HANDSHAKE_TIMEOUT, ().serve(transport))
+                    .await
+                    .map_err(|_| {
+                        // L5：日志不打印完整 url（可能含 user:pass 凭据）
+                        log::warn!(
+                            "[mcp] start sse timeout: name={}",
+                            self.config.name
+                        );
+                        format!(
+                            "MCP Server '{}' (URL: {}) 初始化握手超时（{}s）",
+                            self.config.name,
+                            self.config.url,
+                            MCP_HANDSHAKE_TIMEOUT.as_secs()
+                        )
+                    })?
+                    .map_err(|e| {
+                        log::error!(
+                            "[mcp] start sse serve failed: name={} error={}",
+                            self.config.name,
+                            e
+                        );
+                        format!(
+                            "MCP Server '{}' (URL: {}) 初始化握手失败: {}",
+                            self.config.name, self.config.url, e
+                        )
+                    })?
             }
             other => {
                 return Err(format!(
@@ -174,15 +211,28 @@ impl McpServerConnection {
             }
         };
 
-        // 发现并缓存工具列表
-        let tools = service.list_all_tools().await.map_err(|e| {
-            log::error!(
-                "[mcp] start list_all_tools failed: name={} error={}",
-                self.config.name,
-                e
-            );
-            format!("MCP Server '{}' 工具发现失败: {}", self.config.name, e)
-        })?;
+        // 发现并缓存工具列表（H2：包 timeout，防止工具发现挂起）
+        let tools = tokio::time::timeout(MCP_HANDSHAKE_TIMEOUT, service.list_all_tools())
+            .await
+            .map_err(|_| {
+                log::warn!(
+                    "[mcp] start list_all_tools timeout: name={}",
+                    self.config.name
+                );
+                format!(
+                    "MCP Server '{}' 工具发现超时（{}s）",
+                    self.config.name,
+                    MCP_HANDSHAKE_TIMEOUT.as_secs()
+                )
+            })?
+            .map_err(|e| {
+                log::error!(
+                    "[mcp] start list_all_tools failed: name={} error={}",
+                    self.config.name,
+                    e
+                );
+                format!("MCP Server '{}' 工具发现失败: {}", self.config.name, e)
+            })?;
 
         log::info!(
             "[mcp] start: done name={} duration_ms={} tools={}",
@@ -201,7 +251,8 @@ impl McpServerConnection {
         let mut guard = self.client.lock().await;
         if let Some(mut service) = guard.take() {
             log::info!("[mcp] stop: name={}", self.config.name);
-            let _ = service.close().await;
+            // H2 防御：close 也加超时，避免优雅关闭挂起时 stop 永久阻塞
+            let _ = tokio::time::timeout(MCP_CALL_TIMEOUT, service.close()).await;
             *self.tools.lock().await = Vec::new();
             Ok(())
         } else {
@@ -240,6 +291,9 @@ impl McpServerConnection {
     ) -> Result<String, String> {
         let real_tool_name = strip_tool_prefix(tool_name, &self.config.name);
 
+        // H3 缓解：RunningService 不可 Clone，锁必须在 await 期间持有；
+        // 但 MCP_CALL_TIMEOUT 保证即使 server 卡死，最长阻塞 MCP_CALL_TIMEOUT 后锁即释放，
+        // stop / is_running / 后续 call_tool 不会无限期阻塞。
         let guard = self.client.lock().await;
         let service = guard
             .as_ref()
@@ -254,18 +308,34 @@ impl McpServerConnection {
         } else {
             return Err(format!("工具参数必须是 JSON 对象或 null，收到: {}", args));
         }
-        let result = service.call_tool(params).await.map_err(|e| {
-            log::error!(
-                "[mcp] call_tool failed: server={} tool={} error={}",
-                self.config.name,
-                real_tool_name,
-                e
-            );
-            format!(
-                "MCP Server '{}' 工具 '{}' 调用失败: {}",
-                self.config.name, real_tool_name, e
-            )
-        })?;
+        // H2：call_tool 包 timeout，防止挂起的 server 永久阻塞 agent loop
+        let result = tokio::time::timeout(MCP_CALL_TIMEOUT, service.call_tool(params))
+            .await
+            .map_err(|_| {
+                log::warn!(
+                    "[mcp] call_tool timeout: server={} tool={}",
+                    self.config.name,
+                    real_tool_name
+                );
+                format!(
+                    "MCP Server '{}' 工具 '{}' 调用超时（{}s）",
+                    self.config.name,
+                    real_tool_name,
+                    MCP_CALL_TIMEOUT.as_secs()
+                )
+            })?
+            .map_err(|e| {
+                log::error!(
+                    "[mcp] call_tool failed: server={} tool={} error={}",
+                    self.config.name,
+                    real_tool_name,
+                    e
+                );
+                format!(
+                    "MCP Server '{}' 工具 '{}' 调用失败: {}",
+                    self.config.name, real_tool_name, e
+                )
+            })?;
 
         // 将 CallToolResult.content 中的 Text 内容拼接为字符串
         // ContentBlock 是 #[non_exhaustive] 的枚举，用 as_text() 取出文本块
@@ -328,6 +398,17 @@ impl McpServerManager {
     /// 注册一个 Server 配置（仅写入 HashMap，不启动连接）。
     /// 若同名 Server 已存在则返回错误。
     pub fn register(&mut self, config: McpServerConfig) -> Result<(), String> {
+        if config.name.is_empty() {
+            return Err("MCP Server 名称不能为空".to_string());
+        }
+        // L3：工具名编码为 `mcp__<server>__<tool>`，server 名含 `__` 会破坏
+        // parse_mcp_tool_name 的解析（`mcp__my__server__read_file` 会被切错），直接拒绝。
+        if config.name.contains("__") {
+            return Err(format!(
+                "MCP Server 名称不能包含连续下划线 '__'（工具名编码限制）: {}",
+                config.name
+            ));
+        }
         if self.servers.contains_key(&config.name) {
             return Err(format!("MCP Server '{}' already registered", config.name));
         }

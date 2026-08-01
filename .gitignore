@@ -11,6 +11,10 @@ Personal OS.exe.WebView2/
 src-tauri/gen/
 .cargo/config.toml
 sync-to-github.bat
+# 本地临时/工作目录
+.workbuddy/
+personal-os-temp.db
+*.temp.db
 # 锁定 npm 作为唯一包管理器，禁止 pnpm/yarn 锁文件
 pnpm-lock.yaml
 yarn.lock

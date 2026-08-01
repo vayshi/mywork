@@ -133,6 +133,8 @@ describe('ProjectDetail', () => {
     renderDetail();
     await waitFor(() => expect(screen.getByText('42%')).toBeTruthy());
     await waitFor(() => expect(screen.getAllByText('第一阶段')[0]).toBeTruthy());
+    // 阶段默认折叠，需先展开才能看到任务
+    fireEvent.click(screen.getByTitle('展开'));
     await waitFor(() => expect(screen.getByText('主任务')).toBeTruthy());
     await waitFor(() => expect(screen.getByText('子任务')).toBeTruthy());
   });
@@ -160,6 +162,9 @@ describe('ProjectDetail', () => {
 
   it('creates a main task under a phase', async () => {
     renderDetail();
+    await waitFor(() => expect(screen.getAllByText('第一阶段')[0]).toBeTruthy());
+    // 阶段默认折叠，先展开再操作主任务表单
+    fireEvent.click(screen.getByTitle('展开'));
     await waitFor(() => expect(screen.getByPlaceholderText('+ 新建主任务...')).toBeTruthy());
 
     const input = screen.getByPlaceholderText('+ 新建主任务...') as HTMLInputElement;

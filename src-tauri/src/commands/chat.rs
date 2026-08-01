@@ -4,7 +4,8 @@
 // the only consumer is the chat command group, so an extra `chat_util`
 // module would be over-engineering.
 
-use crate::adapter::{build_providers, first_available_provider};
+use std::sync::Arc;
+
 use tauri::{Emitter, Manager, State};
 
 /// Whitelist of accepted slash commands: (name, short description).
@@ -12,7 +13,7 @@ static ALLOWED_SLASH_COMMANDS: &[(&str, &str)] = &[
     ("help", "显示帮助"),
     ("status", "查看 AI 状态"),
     ("clear", "清除聊天历史"),
-    ("provider", "查看/切换 AI 提供者"),
+    ("provider", "查看当前 AI Provider"),
     ("decompose", "AI 分解项目为任务"),
     ("analyze", "AI 分析文件/Skill"),
     ("context", "工作区上下文"),
@@ -20,7 +21,7 @@ static ALLOWED_SLASH_COMMANDS: &[(&str, &str)] = &[
 ];
 
 /// Entry point for the chat panel. Dispatches slash commands; otherwise
-/// forwards the natural-language message to the first available AI CLI.
+/// forwards the natural-language message to the Agent Loop (HTTP Provider).
 #[tauri::command]
 pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), String> {
     log::info!("[chat] chat_execute: start");
@@ -63,87 +64,38 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
                     .map(|(n, d)| format!("/{} — {}", n, d))
                     .collect::<Vec<_>>()
                     .join("\n");
-                let provs = build_providers()
-                    .iter()
-                    .map(|p| {
-                        format!(
-                            "  {} — {}",
-                            p.display_name(),
-                            if p.is_available() { "OK" } else { "not found" }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
                 emit_text(
                     &app,
                     &format!(
-                        "Commands:\n{}\n\nAI Providers:\n{}\n/provider <name> to switch",
-                        cmds, provs
+                        "Commands:\n{}\n\n提示：AI Provider 请在「设置」页配置 HTTP Provider。",
+                        cmds
                     ),
                 )
                 .await?;
             }
             "status" => {
-                let mut s = String::from("Status:\n");
-                for p in &build_providers() {
-                    s.push_str(&format!(
-                        "  {}: {}\n",
-                        p.display_name(),
-                        if p.is_available() {
-                            "OK"
-                        } else {
-                            "not installed"
-                        }
-                    ));
-                }
+                let state = app.state::<crate::db::AppState>();
+                let s = match crate::agent::read_http_config(&state) {
+                    Some(cfg) => format!(
+                        "Status:\n  Provider: {}\n  Model: {}\n  Base URL: {}\n  Protocol: {:?}\n",
+                        cfg.provider_id, cfg.model, cfg.base_url, cfg.protocol
+                    ),
+                    None => "Status:\n  未配置 AI Provider，请在「设置」页配置 HTTP Provider。"
+                        .to_string(),
+                };
                 emit_text(&app, &s).await?;
             }
-            "provider" => match parts.get(1).map(|s| s.to_lowercase()).as_deref() {
-                None | Some("list") => {
-                    let list = build_providers()
-                        .iter()
-                        .map(|p| {
-                            format!(
-                                "  {} — {}",
-                                p.display_name(),
-                                if p.is_available() { "OK" } else { "not found" }
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    emit_text(
-                        &app,
-                        &format!("Providers:\n{}\n/provider <name> to switch", list),
-                    )
-                    .await?;
-                }
-                Some(name) => {
-                    match build_providers()
-                        .into_iter()
-                        .find(|p| p.name().to_lowercase() == name)
-                    {
-                        Some(p) if p.is_available() => {
-                            let state = app.state::<crate::db::AppState>();
-                            if let Ok(conn) = state.db.lock() {
-                                if let Err(e) = conn.execute(
-                                    "INSERT INTO settings (key, value) VALUES ('active_provider', ?1) \
-                                     ON CONFLICT(key) DO UPDATE SET value=?1",
-                                    rusqlite::params![p.name()],
-                                ) {
-                                    log::warn!("[chat] save active_provider failed: {}", e);
-                                }
-                            }
-                            emit_text(&app, &format!("Switched to {}", p.display_name())).await?
-                        }
-                        Some(p) => {
-                            emit_text(&app, &format!("{} not available", p.display_name())).await?
-                        }
-                        None => {
-                            emit_text(&app, &format!("Unknown: {}. /provider list", name)).await?
-                        }
-                    }
-                }
-            },
+            "provider" => {
+                let state = app.state::<crate::db::AppState>();
+                let s = match crate::agent::read_http_config(&state) {
+                    Some(cfg) => format!(
+                        "当前 AI Provider:\n  Provider: {}\n  Model: {}\n  Base URL: {}\n\n请在「设置」页修改 HTTP Provider 配置。",
+                        cfg.provider_id, cfg.model, cfg.base_url
+                    ),
+                    None => "未配置 AI Provider，请在「设置」页配置 HTTP Provider。".to_string(),
+                };
+                emit_text(&app, &s).await?;
+            }
             "decompose" => {
                 let desc = parts.get(1..).map(|s| s.join(" ")).unwrap_or_default();
                 if desc.is_empty() {
@@ -185,7 +137,7 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
         }
         return Ok(());
     }
-    // 非 slash 命令：走 Agent Loop（HTTP 优先，CLI 回退）
+    // 非 slash 命令：走 Agent Loop（HTTP Provider）
     log::info!("[chat] chat_execute agent loop dispatch");
     crate::agent::loop_runner::run(&app, &message)
         .await
@@ -207,18 +159,16 @@ async fn emit_text(app: &tauri::AppHandle, text: &str) -> Result<(), String> {
 async fn run_decompose(app: &tauri::AppHandle, desc: &str) -> Result<(), String> {
     use serde_json::Value;
     log::info!("[chat] run_decompose: start");
-    // 无可用 CLI 时给出友好提示（保留旧行为，不白屏/不 panic）
-    if crate::adapter::first_available_provider().is_none() {
-        log::warn!("[chat] run_decompose no ai provider found");
-        emit_text(
-            app,
-            "No AI CLI found. Install claude/codex/opencode/gemini.",
-        )
-        .await
-        .map_err(|e| {
-            log::error!("[chat] run_decompose emit no_provider failed: error={}", e);
-            e
-        })?;
+    // 预检查 HTTP Provider 是否配置（无配置时给出友好提示，不白屏/不 panic）
+    let state = app.state::<crate::db::AppState>();
+    if crate::agent::read_http_config(&state).is_none() {
+        log::warn!("[chat] run_decompose no ai provider configured");
+        emit_text(app, "未配置 AI Provider，请在设置中配置 HTTP Provider。")
+            .await
+            .map_err(|e| {
+                log::error!("[chat] run_decompose emit no_provider failed: error={}", e);
+                e
+            })?;
         return Ok(());
     }
     emit_text(app, "AI analyzing...").await.map_err(|e| {
@@ -228,6 +178,7 @@ async fn run_decompose(app: &tauri::AppHandle, desc: &str) -> Result<(), String>
     // 复用共享 helper：同一套 prompt 与 JSON 解析逻辑（含流式 emit）
     let a = app.clone();
     let value = crate::commands::plan::build_plan_from_provider(
+        &state,
         desc,
         Some(std::sync::Arc::new(move |line| {
             let _ = a.emit("chat-stream", line);
@@ -243,7 +194,6 @@ async fn run_decompose(app: &tauri::AppHandle, desc: &str) -> Result<(), String>
         let title = v["title"].as_str().unwrap_or("AI Project");
         let desc_text = v["description"].as_str().unwrap_or("");
         let pid = uuid::Uuid::new_v4().to_string();
-        let state = app.state::<crate::db::AppState>();
         let mut db = state.db.lock().map_err(|e| {
             log::error!("[chat] run_decompose db lock failed: error={}", e);
             e.to_string()
@@ -352,10 +302,6 @@ async fn run_analyze(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
             e
         })?
     };
-    let provider = first_available_provider().ok_or_else(|| {
-        log::error!("[chat] run_analyze no ai provider found: path={}", path);
-        "No AI CLI found".to_string()
-    })?;
     let content = std::fs::read_to_string(&safe).map_err(|e| {
         log::error!(
             "[chat] run_analyze read file failed: path={} error={}",
@@ -364,38 +310,37 @@ async fn run_analyze(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
         );
         format!("Cannot read {}: {}", safe.display(), e)
     })?;
-    emit_text(
-        app,
-        &format!("{} analyzing {}...", provider.display_name(), path),
-    )
-    .await
-    .map_err(|e| {
-        log::error!(
-            "[chat] run_analyze emit analyzing failed: path={} error={}",
-            path,
+    emit_text(app, &format!("AI analyzing {}...", path))
+        .await
+        .map_err(|e| {
+            log::error!(
+                "[chat] run_analyze emit analyzing failed: path={} error={}",
+                path,
+                e
+            );
             e
-        );
-        e
-    })?;
+        })?;
     let prompt = format!(
         "Analyze this file. Provide: 1) Summary 2) Key points 3) Suggestions.\n\n=== {} ===\n{}",
         path, content
     );
-    let a = app.clone();
-    tokio::task::spawn_blocking(move || {
-        let _ = provider.execute(&prompt, &|line| {
-            let _ = a.emit("chat-stream", &line);
-        });
-    })
-    .await
-    .map_err(|e| {
-        log::error!(
-            "[chat] run_analyze spawn_blocking failed: path={} error={}",
-            path,
+    // HTTP 内嵌 agent，流式回调 emit 到前端 chat-stream
+    let app_clone = app.clone();
+    let on_delta: Arc<dyn Fn(crate::agent::StreamEvent) + Send + Sync> = Arc::new(move |ev| {
+        if let crate::agent::StreamEvent::TextDelta(line) = ev {
+            let _ = app_clone.emit("chat-stream", &line);
+        }
+    });
+    let _text = crate::agent::call_ai_text(&state, &prompt, None, Some(on_delta))
+        .await
+        .map_err(|e| {
+            log::error!(
+                "[chat] run_analyze call_ai_text failed: path={} error={}",
+                path,
+                e
+            );
             e
-        );
-        format!("{}", e)
-    })?;
+        })?;
     Ok(())
 }
 

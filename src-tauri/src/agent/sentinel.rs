@@ -575,14 +575,19 @@ fn make_finding(
 
 /// 持久化扫描结果：保留已 dismiss 的记录，清掉旧的活跃记录后写入本次结果。
 pub fn persist_findings(conn: &Connection, findings: &[RiskFinding]) {
-    let dismissed: Vec<(String, String, String)> = conn
-        .prepare("SELECT project_id, risk_type, task_id FROM risk_findings WHERE dismissed = 1")
+    // M6：dismissed 匹配 key 增加 title 特征——若任务被删除重建（id 复用）且告警标题变化，
+    // 新告警不再被旧的 dismissed 记录永久抑制。
+    let dismissed: Vec<(String, String, String, String)> = conn
+        .prepare(
+            "SELECT project_id, risk_type, task_id, title FROM risk_findings WHERE dismissed = 1",
+        )
         .map(|mut stmt| {
             stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             })
             .map(|rows| rows.filter_map(|r| r.ok()).collect())
@@ -593,9 +598,12 @@ pub fn persist_findings(conn: &Connection, findings: &[RiskFinding]) {
     let kept: Vec<&RiskFinding> = findings
         .iter()
         .filter(|f| {
-            !dismissed
-                .iter()
-                .any(|(p, t, tid)| p == &f.project_id && t == &f.risk_type && tid == &f.task_id)
+            !dismissed.iter().any(|(p, t, tid, title)| {
+                p == &f.project_id
+                    && t == &f.risk_type
+                    && tid == &f.task_id
+                    && title == &f.title
+            })
         })
         .collect();
 
@@ -691,14 +699,25 @@ pub async fn run_scan_and_emit(app: &AppHandle) {
     });
 }
 
+/// LLM 研判 prompt 最多携带的 findings 条数（L7：防止大项目上千条 findings 撑爆上下文）。
+const REPORT_FINDINGS_MAX: usize = 50;
+
 /// 构建 LLM 综合研判 prompt（纯函数，便于单测）。
 /// 输入全部 findings（含复合风险）作为上下文，要求严格 JSON 输出。
+/// L7：最多携带 [`REPORT_FINDINGS_MAX`] 条 findings，防止大项目上千条撑爆上下文。
 fn build_report_prompt(findings: &[RiskFinding]) -> String {
     let mut ctx = String::new();
-    for f in findings {
+    let total = findings.len();
+    for f in findings.iter().take(REPORT_FINDINGS_MAX) {
         ctx.push_str(&format!(
             "- [{}][{}] {} | 项目:{} | 任务ID:{} | 详情:{}\n",
             f.risk_type, f.severity, f.title, f.project_title, f.task_id, f.detail
+        ));
+    }
+    if total > REPORT_FINDINGS_MAX {
+        ctx.push_str(&format!(
+            "（共 {} 条风险，此处仅展示前 {} 条）\n",
+            total, REPORT_FINDINGS_MAX
         ));
     }
     format!(
@@ -1002,6 +1021,18 @@ fn read_report(conn: &Connection) -> SentinelReport {
     }
 }
 
+/// 严格校验日期字符串为 `YYYY-MM-DD`（chrono 的 %m/%d 解析宽松，需先校验位数）。
+fn is_valid_date(s: &str) -> bool {
+    if s.len() != 10 {
+        return false;
+    }
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2 {
+        return false;
+    }
+    chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+}
+
 /// 执行单条建议采纳（纯函数，便于单测）：改子任务截止日期或负责人。
 fn apply_suggestion(
     conn: &Connection,
@@ -1020,7 +1051,16 @@ fn apply_suggestion(
         return Err("目标任务不存在".to_string());
     }
     let sql = match action_type {
-        "reschedule" => "UPDATE task_subs SET due_date = ?1 WHERE id = ?2",
+        "reschedule" => {
+            // M5：校验 payload 是合法日期（YYYY-MM-DD），防止 LLM 写入脏数据破坏日期解析
+            if !is_valid_date(payload) {
+                return Err(format!(
+                    "reschedule payload 不是合法日期（需要 YYYY-MM-DD）: {}",
+                    payload
+                ));
+            }
+            "UPDATE task_subs SET due_date = ?1 WHERE id = ?2"
+        }
         "reassign" => "UPDATE task_subs SET assignee = ?1 WHERE id = ?2",
         _ => return Err("不支持的动作类型".to_string()),
     };
@@ -1594,6 +1634,30 @@ mod tests {
         let conn = setup();
         let r = apply_suggestion(&conn, "nope", "reschedule", "2026-09-09");
         assert!(r.is_err());
+    }
+
+    /// M5：reschedule 的 payload 必须是合法日期（YYYY-MM-DD），脏数据应被拒绝。
+    #[test]
+    fn test_apply_suggestion_reschedule_rejects_invalid_date() {
+        let conn = setup();
+        seed_project(&conn, "p1");
+        conn.execute(
+            "INSERT INTO task_subs (id, main_id, title, due_date, status) VALUES ('s1', 'p1-m', 'x', '2000-01-01', 'todo')",
+            [],
+        )
+        .unwrap();
+        // 非日期 / 格式错误
+        for bad in ["明天", "09/09/2026", "2026-13-99", "20260909", "2026-9-9"] {
+            let r = apply_suggestion(&conn, "s1", "reschedule", bad);
+            assert!(r.is_err(), "应拒绝非法日期: {}", bad);
+        }
+        // 合法日期仍可写入，且脏数据未被写入
+        let due: String = conn
+            .query_row("SELECT due_date FROM task_subs WHERE id='s1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(due, "2000-01-01");
     }
 
     /// LLM 放大器端到端验证（需 HTTP Provider 配置 + Tauri AppHandle）。

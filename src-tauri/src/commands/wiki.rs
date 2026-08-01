@@ -82,7 +82,7 @@ pub async fn wiki_ingest(
     });
 
     log::info!("[wiki] wiki_ingest ai call: source_path={}", source_path);
-    let result = ingest_source(&source_path, &workspace_root, Some(on_line))
+    let result = ingest_source(&state, &source_path, &workspace_root, Some(on_line))
         .await
         .map_err(|e| {
             log::error!(

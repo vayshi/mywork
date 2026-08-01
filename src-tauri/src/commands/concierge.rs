@@ -47,9 +47,12 @@ pub struct PlanSelection {
 
 /// 自然语言生成结构化计划，**不写库**。
 #[tauri::command]
-pub async fn concierge_plan(nl: String) -> Result<ConciergePlan, String> {
+pub async fn concierge_plan(
+    state: State<'_, AppState>,
+    nl: String,
+) -> Result<ConciergePlan, String> {
     log::info!("[concierge] concierge_plan: start");
-    let value = crate::commands::plan::build_plan_from_provider(&nl, None)
+    let value = crate::commands::plan::build_plan_from_provider(&state, &nl, None)
         .await
         .map_err(|e| {
             log::error!("[concierge] concierge_plan build_plan failed: error={}", e);

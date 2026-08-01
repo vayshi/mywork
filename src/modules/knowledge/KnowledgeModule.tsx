@@ -12,7 +12,7 @@ import type { KnowledgeNoteListItem, KnowledgeSearchHit } from '@/types';
 import { splitFrontmatter, buildNoteBody } from '@/utils/knowledgeMarkdown';
 import { useNotify } from '@/hooks/useNotify';
 import { useConfirm } from '@/hooks/useConfirm';
-import { useCodeMirrorEditor } from '@/hooks/useCodeMirror';
+import MarkdownEditor from '@/components/common/MarkdownEditor';
 import { logger } from '@/utils/logger';
 import './knowledge.css';
 
@@ -36,10 +36,7 @@ export default function KnowledgeModule() {
 
   // ── 编辑状态 ──
   const [active, setActive] = useState<ActiveNote | null>(null);
-  const [editorBody, setEditorBody] = useState('');
   const [loadingNote, setLoadingNote] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [dirty, setDirty] = useState(false);
 
   // ── 新建表单 ──
   const [creating, setCreating] = useState(false);
@@ -48,13 +45,7 @@ export default function KnowledgeModule() {
   // ── 重建索引报告 ──
   const [rebuildReport, setRebuildReport] = useState<string | null>(null);
 
-  // ── CodeMirror 编辑器（Markdown 源码模式，与写作室统一）──
-  const { editorRef, viewRef, insertMd, setContent } = useCodeMirrorEditor({
-    initialContent: '',
-    onContentChange: () => setDirty(true),
-  });
-
-  /** 加载笔记清单（左侧列表）。 */
+  // ── 加载笔记清单（左侧列表）。 ──
   const loadNotes = useCallback(async () => {
     setLoadingList(true);
     try {
@@ -71,7 +62,7 @@ export default function KnowledgeModule() {
     loadNotes();
   }, [loadNotes]);
 
-  /** 选中一篇笔记：读取完整 body → 拆 frontmatter → 正文注入编辑器。 */
+  /** 选中一篇笔记：读取完整 body → 拆 frontmatter → 交给共享编辑器（按 id 重置）。 */
   const selectNote = useCallback(
     async (id: string) => {
       setLoadingNote(true);
@@ -80,8 +71,6 @@ export default function KnowledgeModule() {
         const content = await readKnowledgeNote(id);
         const { fields, body } = splitFrontmatter(content.body);
         setActive({ id, fields, body });
-        setEditorBody(body);
-        setDirty(false);
       } catch (e) {
         logger.error('[knowledge] readKnowledgeNote failed:', e);
         notify(`读取失败：${e}`, 'error');
@@ -90,13 +79,6 @@ export default function KnowledgeModule() {
     },
     [notify],
   );
-
-  /** 笔记切换 / 正文变化时，把 Markdown 正文载入 CodeMirror 编辑器。 */
-  useEffect(() => {
-    if (!active) return;
-    setContent(editorBody);
-    setDirty(false);
-  }, [active, editorBody, setContent]);
 
   /** 搜索：非空 query 走 search_knowledge；清空则回到完整清单。 */
   const runSearch = useCallback(async () => {
@@ -126,8 +108,6 @@ export default function KnowledgeModule() {
       setNewTitle('');
       await loadNotes();
       setActive({ id: created.id, fields: { key: created.id }, body: '' });
-      setEditorBody('');
-      setDirty(false);
       notify('已新建笔记', 'success');
     } catch (e) {
       logger.error('[knowledge] createKnowledgeNote failed:', e);
@@ -135,18 +115,12 @@ export default function KnowledgeModule() {
     }
   };
 
-  /** 保存：取编辑器 Markdown → 拼回 frontmatter（保留 key）→ 写回 .md（真值）。 */
-  const handleSave = async () => {
+  /** 保存：取编辑器 Markdown（content）→ 拼回 frontmatter（保留 key）→ 写回 .md（真值）。 */
+  const handleSave = async (md: string) => {
     if (!active) return;
-    setSaving(true);
     try {
-      // 直接从 CodeMirror 视图取当前 Markdown 源码（单一真源）
-      const md = viewRef.current
-        ? viewRef.current.state.doc.toString()
-        : editorBody;
       const full = buildNoteBody(md, active.fields);
       await updateKnowledgeNote(active.id, full);
-      setDirty(false);
       notify('已保存', 'success');
       // 刷新列表项的预览（文件名/标题可能随正文首行变化）
       await loadNotes();
@@ -154,7 +128,6 @@ export default function KnowledgeModule() {
       logger.error('[knowledge] updateKnowledgeNote failed:', e);
       notify(`保存失败：${e}`, 'error');
     }
-    setSaving(false);
   };
 
   /** 删除：二次确认后调用 delete。 */
@@ -170,7 +143,6 @@ export default function KnowledgeModule() {
     try {
       await deleteKnowledgeNote(active.id);
       setActive(null);
-      setEditorBody('');
       await loadNotes();
       notify('已删除', 'success');
     } catch (e) {
@@ -296,75 +268,25 @@ export default function KnowledgeModule() {
           ) : loadingNote ? (
             <div className="kb3-empty">加载中…</div>
           ) : (
-            <>
-              <div className="kb3-toolbar">
-                <button
-                  className="btn btn-icon"
-                  title="加粗"
-                  onClick={() => insertMd('**', '**')}
-                >B</button>
-                <button
-                  className="btn btn-icon"
-                  title="斜体"
-                  onClick={() => insertMd('*', '*')}
-                ><i>I</i></button>
-                <button
-                  className="btn btn-icon"
-                  title="标题 1"
-                  onClick={() => insertMd('# ')}
-                >H1</button>
-                <button
-                  className="btn btn-icon"
-                  title="标题 2"
-                  onClick={() => insertMd('## ')}
-                >H2</button>
-                <button
-                  className="btn btn-icon"
-                  title="标题 3"
-                  onClick={() => insertMd('### ')}
-                >H3</button>
-                <button
-                  className="btn btn-icon"
-                  title="无序列表"
-                  onClick={() => insertMd('- ')}
-                >• 列表</button>
-                <button
-                  className="btn btn-icon"
-                  title="有序列表"
-                  onClick={() => insertMd('1. ')}
-                >1. 列表</button>
-                <button
-                  className="btn btn-icon"
-                  title="引用"
-                  onClick={() => insertMd('> ')}
-                >❝ 引用</button>
-                <button
-                  className="btn btn-icon"
-                  title="代码块"
-                  onClick={() => insertMd('```\n', '\n```')}
-                >{'</> 代码'}</button>
-
-                <div className="kb3-toolbar-spacer" />
-
-                {active.fields['key'] && (
-                  <span className="kb3-key" title="内部主键（frontmatter key，不可编辑）">
-                    key: {active.fields['key']}
-                  </span>
-                )}
-                <button className="btn btn-secondary btn-sm" onClick={handleDelete}>删除</button>
-                <button
-                  className="btn btn-primary btn-sm"
-                  onClick={handleSave}
-                  disabled={saving || !dirty}
-                >
-                  {saving ? '保存中…' : dirty ? '保存' : '已保存'}
-                </button>
-              </div>
-
-              <div className="kb3-editor-wrap">
-                <div ref={editorRef} className="kb3-editor" />
-              </div>
-            </>
+            <MarkdownEditor
+              key={active.id}
+              content={active.body}
+              contentKey={active.id}
+              onSave={(md) => handleSave(md)}
+              saveMode="manual"
+              toolbar={['bold', 'italic', 'h1', 'h2', 'h3', 'ulist', 'olist', 'quote', 'code']}
+              enablePreview={false}
+              headerSlot={(
+                <>
+                  {active.fields['key'] && (
+                    <span className="kb3-key" title="内部主键（frontmatter key，不可编辑）">
+                      key: {active.fields['key']}
+                    </span>
+                  )}
+                  <button className="btn btn-secondary btn-sm" onClick={handleDelete}>删除</button>
+                </>
+              )}
+            />
           )}
         </main>
       </div>

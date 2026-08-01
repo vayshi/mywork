@@ -6,6 +6,9 @@
 
 use std::sync::Arc;
 
+use crate::agent::{call_ai_text, StreamEvent};
+use crate::db::AppState;
+
 /// 从 AI 的自由文本中提取第一个 JSON 对象。
 /// 兼容 ```json 围栏与裸 `{...}` 负载（与旧 chat.rs 实现一致）。
 pub(crate) fn extract_json(raw: &str) -> String {
@@ -46,30 +49,34 @@ pub(crate) fn plan_prompt(desc: &str) -> String {
     )
 }
 
-/// 共享计划生成：选 CLI → 跑 prompt → 收集输出 → extract_json → 解析为 Value。
+/// 共享计划生成：调用 HTTP Provider → 收集输出 → extract_json → 解析为 Value。
 ///
-/// - `on_line`：流式回调。`run_decompose` 传 emit 闭包，`concierge_plan` 传 `None`。
-/// - 仅在「CLI 执行报错且零输出」时把错误上抛；有输出则尽量解析，容忍 CLI 噪声。
+/// - `state`: Tauri AppState，用于读取 AI Provider 配置
+/// - `on_line`: 流式回调。`run_decompose` 传 emit 闭包，`concierge_plan` 传 `None`。
+/// - HTTP 不可用 / 调用失败 / JSON 解析失败时上抛错误。
 pub(crate) async fn build_plan_from_provider(
+    state: &AppState,
     desc: &str,
     on_line: Option<Arc<dyn Fn(String) + Send + Sync>>,
 ) -> Result<serde_json::Value, String> {
     log::info!("[plan] build_plan_from_provider: start");
-    let provider = crate::adapter::first_available_provider().ok_or_else(|| {
-        log::error!("[plan] build_plan_from_provider no ai provider found");
-        "未检测到可用的本地 AI CLI（claude/codex/opencode/gemini）".to_string()
-    })?;
-    log::info!(
-        "[plan] build_plan_from_provider provider selected: provider={}",
-        provider.display_name()
-    );
     let prompt = plan_prompt(desc);
 
-    let raw = crate::adapter::run_provider_capture(provider, &prompt, on_line)
+    // 适配 on_line: Fn(String) → Fn(StreamEvent)，仅 TextDelta 触发回调
+    let on_delta: Option<Arc<dyn Fn(StreamEvent) + Send + Sync>> =
+        on_line.map(|cb| -> Arc<dyn Fn(StreamEvent) + Send + Sync> {
+            Arc::new(move |ev: StreamEvent| {
+                if let StreamEvent::TextDelta(s) = ev {
+                    cb(s);
+                }
+            })
+        });
+
+    let raw = call_ai_text(state, &prompt, None, on_delta)
         .await
         .map_err(|e| {
             log::error!(
-                "[plan] build_plan_from_provider run_provider_capture failed: error={}",
+                "[plan] build_plan_from_provider call_ai_text failed: error={}",
                 e
             );
             e

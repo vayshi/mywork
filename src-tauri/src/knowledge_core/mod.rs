@@ -339,18 +339,39 @@ pub fn upsert_sentinel_note(state: &AppState, body: &str) -> Result<(), String> 
         }
     }
 
-    // 3. 新建并持久化新 id（先建笔记，再回写 settings，二者锁严格顺序持有）。
+    // 3. 新建并持久化新 id（先建笔记，再回写 settings；settings 写失败时回滚刚建的笔记，
+    //    保持「settings 无 id ⇒ 无哨兵笔记」不变量，避免重复累积（M7））。
     let new_id = with_service(state, |svc| {
         svc.create_memo_named(Some(&nb), "哨兵风险研判（实时）", body)
             .map(|c| c.memo.id)
     })?;
 
-    let db = state.db.lock().map_err(|e| e.to_string())?;
-    db.execute(
-        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
-        params![SENTINEL_NOTE_ID_KEY, new_id],
-    )
-    .map_err(|e| e.to_string())?;
+    {
+        let db = state.db.lock().map_err(|e| {
+            // db 锁失败同样回滚，避免留下孤儿笔记
+            let _ = with_service(state, |svc| {
+                let _ = svc.delete_memo(&new_id);
+                Ok(())
+            });
+            e.to_string()
+        })?;
+        if let Err(e) = db.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![SENTINEL_NOTE_ID_KEY, new_id],
+        ) {
+            drop(db);
+            log::warn!(
+                "[knowledge] upsert_sentinel_note settings write failed, rolling back note: id={} error={}",
+                new_id,
+                e
+            );
+            let _ = with_service(state, |svc| {
+                let _ = svc.delete_memo(&new_id);
+                Ok(())
+            });
+            return Err(format!("settings 写入失败: {}", e));
+        }
+    }
     Ok(())
 }
 
