@@ -53,16 +53,11 @@ fn clamp_tool_result(s: &str) -> String {
 /// U4：纯文本响应（无 tool_call）时写入 tool_calls_log 的 tool_name 占位符。
 const TEXT_RESPONSE_TOOL_NAME: &str = "(text_response)";
 
-/// U2：触发 destructive capability 的启发式关键词清单。
+/// U2：触发 destructive capability 的启发式关键词清单（英文与显式组合词直接命中）。
 ///
-/// 当 user_msg 无 `/destructive` 显式前缀但含以下任一关键词时，
+/// 当 user_msg 无 `/destructive` 显式前缀但命中以下任一关键词时，
 /// `filter_tools_by_capability` 会自动追加 destructive 工具子集。
-/// 关键词保守、可配置（Phase 2 可移至 settings 表由用户自定义）。
 const DESTRUCTIVE_KEYWORDS: &[&str] = &[
-    "删除",
-    "移除",
-    "清空",
-    "清理",
     "重命名",
     "改名",
     "修改笔记",
@@ -72,6 +67,30 @@ const DESTRUCTIVE_KEYWORDS: &[&str] = &[
     "rename",
     "clear",
 ];
+
+/// L1：中文破坏性动词（单独出现不触发，避免“清理一下桌面”等口语误触发）。
+const DESTRUCTIVE_VERBS: &[&str] = &["删除", "移除", "清空", "清理"];
+
+/// L1：知识库相关宾语——中文动词需与任一宾语词**同时**出现才视为破坏性意图
+/// （如“删除旧笔记”→ 删除+笔记；而“清理桌面图片”不含宾语词，不触发）。
+const DESTRUCTIVE_OBJECTS: &[&str] = &[
+    "笔记", "文件", "任务", "项目", "记录", "数据", "分类", "标签", "看板", "卡片", "阶段", "子任务",
+];
+
+/// L1：启发式判断 user_msg 是否含破坏性意图（不区分大小写）。
+///
+/// 规则：英文关键词或显式组合词直接命中；中文动词须与知识库宾语词同时出现。
+fn user_msg_triggers_destructive(user_msg: &str) -> bool {
+    let lower = user_msg.to_lowercase();
+    if DESTRUCTIVE_KEYWORDS
+        .iter()
+        .any(|kw| lower.contains(kw.to_lowercase().as_str()))
+    {
+        return true;
+    }
+    DESTRUCTIVE_VERBS.iter().any(|v| lower.contains(v))
+        && DESTRUCTIVE_OBJECTS.iter().any(|o| lower.contains(o))
+}
 
 /// U2：显式 capability 前缀指令列表。
 ///
@@ -127,10 +146,8 @@ fn filter_tools_by_capability(tools: &[ToolSpec], user_msg: &str) -> Vec<ToolSpe
             .collect();
     }
 
-    // 规则 4-5：无前缀，默认剔除 destructive；启发式命中关键词时追加
-    let destructive_triggered = DESTRUCTIVE_KEYWORDS
-        .iter()
-        .any(|kw| user_msg.to_lowercase().contains(kw.to_lowercase().as_str()));
+    // 规则 4-5：无前缀，默认剔除 destructive；启发式命中时追加
+    let destructive_triggered = user_msg_triggers_destructive(user_msg);
 
     tools
         .iter()
@@ -825,6 +842,39 @@ mod tests {
             "含'删除'关键词应追加 destructive"
         );
         assert_eq!(filtered.len(), 5, "应返回全部 5 个工具");
+    }
+
+    /// L1：中文破坏性动词需与知识库宾语同时出现才触发——
+    /// "清理桌面图片"（无笔记/任务等宾语）不应暴露破坏性工具。
+    #[test]
+    fn test_filter_tools_verb_without_object_does_not_trigger() {
+        let tools = sample_tools_for_filter();
+        for msg in [
+            "帮我清理一下桌面图片",
+            "删除今天拍的照片",
+            "清理一下回收站",
+            "把旧短信移除掉",
+        ] {
+            let filtered = filter_tools_by_capability(&tools, msg);
+            assert!(
+                !filtered
+                    .iter()
+                    .any(|t| t.capability == capability::DESTRUCTIVE),
+                "不应触发 destructive: {}",
+                msg
+            );
+        }
+        // 动词+宾语 → 应触发
+        for msg in ["删除旧笔记", "清理一下任务列表", "移除过期的项目记录"] {
+            let filtered = filter_tools_by_capability(&tools, msg);
+            assert!(
+                filtered
+                    .iter()
+                    .any(|t| t.capability == capability::DESTRUCTIVE),
+                "动词+知识库宾语应触发 destructive: {}",
+                msg
+            );
+        }
     }
 
     /// U2 Happy path：启发式关键词"重命名"命中（中文）。

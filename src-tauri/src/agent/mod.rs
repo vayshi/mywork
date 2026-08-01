@@ -16,6 +16,7 @@ pub mod tools;
 pub mod types;
 
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use tauri::{AppHandle, Emitter};
 
@@ -38,6 +39,23 @@ pub async fn emit_text(app: &AppHandle, text: &str, log_tag: &str) -> Result<(),
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     Ok(())
+}
+
+/// L6：对可能含 URL 的错误信息做脱敏，避免 API Key / 凭据泄漏到日志或前端：
+/// - URL userinfo（`https://user:pass@host`）→ `https://***@host`
+/// - 查询参数中的 key/token/secret/api_key → 值替换为 `***`
+pub fn redact_url_secrets(s: &str) -> String {
+    static USERINFO_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static PARAM_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let userinfo_re = USERINFO_RE.get_or_init(|| {
+        regex::Regex::new(r"://[^/@\s]+@").expect("invalid userinfo regex")
+    });
+    let param_re = PARAM_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)([?&](?:api[_-]?key|key|token|secret|signature|auth)=)[^&\s]+")
+            .expect("invalid param regex")
+    });
+    let out = userinfo_re.replace_all(s, "://***@");
+    param_re.replace_all(&out, "${1}***").to_string()
 }
 
 /// 从 settings 读取 HTTP Provider 配置，构造 rllm 统一配置 `RllmProviderConfig`。
@@ -117,6 +135,7 @@ pub async fn call_ai_text(
     })?;
     let provider_id = cfg.provider_id.clone();
     let provider = RllmProvider::new(cfg, system.map(|s| s.to_string())).map_err(|e| {
+        let e = redact_url_secrets(&e);
         log::error!("[agent] call_ai_text RllmProvider::new failed: error={}", e);
         e
     })?;
@@ -129,6 +148,7 @@ pub async fn call_ai_text(
         .chat(&messages, "", &[], on_delta_ref)
         .await
         .map_err(|e| {
+            let e = redact_url_secrets(&e);
             log::error!(
                 "[agent] call_ai_text RllmProvider.chat failed: provider={} error={}",
                 provider_id,
@@ -142,4 +162,35 @@ pub async fn call_ai_text(
         text.len()
     );
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_url_secrets;
+
+    /// L6：URL userinfo 与查询参数中的敏感信息应被脱敏。
+    #[test]
+    fn test_redact_url_secrets() {
+        // userinfo 凭据
+        assert_eq!(
+            redact_url_secrets("connect failed: https://user:pass@example.com/v1"),
+            "connect failed: https://***@example.com/v1"
+        );
+        // 查询参数 key / api_key / token
+        assert_eq!(
+            redact_url_secrets("bad request: https://host/v1?key=AIzaSyAbCdEfGh1234567890&x=1"),
+            "bad request: https://host/v1?key=***&x=1"
+        );
+        assert_eq!(
+            redact_url_secrets("err https://host/v1?api_key=sk-abcdef123456"),
+            "err https://host/v1?api_key=***"
+        );
+        // 普通 URL / 无敏感信息时原样保留
+        assert_eq!(
+            redact_url_secrets("plain https://api.openai.com/v1 messages"),
+            "plain https://api.openai.com/v1 messages"
+        );
+        // 无 scheme 的纯文本不变
+        assert_eq!(redact_url_secrets("timeout after 30s"), "timeout after 30s");
+    }
 }

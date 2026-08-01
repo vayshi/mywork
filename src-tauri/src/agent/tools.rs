@@ -564,6 +564,14 @@ async fn dispatch_mcp(
     // 异步调用 MCP 工具（不持任何锁）
     let result = conn.call_tool(tool_name, args).await?;
 
+    // L4：MCP 工具无文本输出（仅 Image/Resource 块或空内容）时给出明确提示，
+    // 避免空串回灌 LLM 造成「成功但什么都没返回」的误解
+    let result = if result.trim().is_empty() {
+        "（MCP 工具调用成功，但未返回文本内容）".to_string()
+    } else {
+        result
+    };
+
     // 包装为 ToolResult（与内置工具返回格式一致）
     serde_json::to_string(&ToolResult {
         success: true,
