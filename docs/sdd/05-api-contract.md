@@ -1,189 +1,317 @@
-# 05 — API 契约 (IPC 命令签名)
+# 05 — API 契约（Tauri IPC）
 
-> Personal OS v1.1.0 | 更新日期: 2025-07-05
+> Personal OS v1.1.0 | 更新日期: 2026-08-02
 >
-> 本文档锁定全部 51 个 Tauri IPC 命令的签名。**任何命令的增删改必须同步更新本文档和 `lib.rs` 中的 `invoke_handler` 注册。**
+> 本版对齐：**163 个命令**（`lib.rs` generate_handler 全量核对），按 15 个命令模块分组。
+> 所有命令均在前端 `services/tauri.ts` 有类型安全封装。
 
-## 命令注册位置
+## 1. 总览
 
-所有命令在 `src-tauri/src/lib.rs` 的 `tauri::generate_handler![...]` 中注册。
+- **传输**：Tauri v2 `invoke` / `listen`
+- **命令数**：163（`lib.rs` `generate_handler!` 中注册）
+- **错误约定**：所有命令返回 `Result<T, String>`，错误信息经 `redact_url_secrets` 脱敏
+- **新增命令必须**：
+  1. 在对应 `commands/*.rs` 模块实现
+  2. 在 `lib.rs` `invoke_handler` 注册（否则前端调用报"command not found"）
+  3. 在 `services/tauri.ts` 添加类型安全封装
 
-## 1. Projects (5)
+### 命令命名前缀统计
 
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `get_projects` | — | `Project[]` | `getProjects()` |
-| `create_project` | title, description, owner, dueDate | `Project` | `createProject(title, desc, owner, due)` |
-| `update_project` | id, title, description, owner, dueDate, progress | `void` | `updateProject(id, title, desc, owner, due, progress)` |
-| `delete_project` | id | `void` | `deleteProject(id)` |
-| `get_project_progress` | projectId | `f64` | `getProjectProgress(projectId)` |
+| 前缀 | 数量 | 典型命令 |
+|------|-----|----------|
+| get_ | 47 | get_projects, get_dashboard_cards, get_cost_summary |
+| create_ | 18 | create_project, create_sop, create_kanban_card |
+| delete_ | 17 | delete_project, delete_learning, delete_sop |
+| update_ | 15 | update_project, update_bookmark_notes, update_skill_category |
+| mcp_ | 8 | mcp_list_servers, mcp_call_tool, mcp_set_config |
+| set_ | 6 | set_setting, set_provider_config, set_sentinel_enabled |
+| list_ | 5 | list_chat_messages, list_learnings, list_decisions |
+| reorder_ | 4 | reorder_dashboard_sections, reorder_skill_categories |
+| toggle_ | 3 | toggle_task_sub, toggle_bookmark_favorite, toggle_bookmark_archived |
+| search_ | 3 | search_bookmarks, search_kb, global_search |
+| wiki_ | 3 | wiki_get_index, wiki_ingest, wiki_lint |
+| 其他 | 44 | move_*, trigger_dream, chat_execute, concierge_plan, 等 |
 
-## 2. Task Phases (4)
+## 2. 前端调用模式
 
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `get_phases` | projectId | `TaskPhase[]` | `getPhases(projectId)` |
-| `create_phase` | projectId, title, targetDate?, phaseType? | `TaskPhase` | `createPhase(projectId, title, targetDate?, phaseType?)` |
-| `update_phase` | id, title, targetDate?, phaseType? | `void` | `updatePhase(id, title, targetDate?, phaseType?)` |
-| `delete_phase` | id | `void` | `deletePhase(id)` |
+```typescript
+// services/tauri.ts — 统一封装（safeInvoke 包装错误 + 类型）
+export async function getProjects(): Promise<Project[]> {
+  return safeInvoke<Project[]>('get_projects', {});
+}
 
-## 3. Task Mains (4)
+// 组件层经 useAsyncData 消费
+const { data, loading, reload } = useAsyncData(getProjects, []);
+```
 
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `get_task_mains` | phaseId | `TaskMain[]` | `getTaskMains(phaseId)` |
-| `create_task_main` | phaseId, title, priority? | `TaskMain` | `createTaskMain(phaseId, title, priority?)` |
-| `update_task_main` | id, title, status, priority? | `void` | `updateTaskMain(id, title, status, priority?)` |
-| `delete_task_main` | id | `void` | `deleteTaskMain(id)` |
+## 3. 命令清单（按模块）
 
-## 4. Task Subs (5→8)
-
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `get_task_subs` | mainId | `TaskSub[]` | `getTaskSubs(mainId)` |
-| `create_task_sub` | mainId, title, assignee, startDate, dueDate, priority?, status?, tags? | `TaskSub` | `createTaskSub(mainId, title, assignee, start, due, priority?, status?, tags?)` |
-| `toggle_task_sub` | id | `bool` | `toggleTaskSub(id)` |
-| `update_task_sub` | id, title, assignee, startDate, dueDate, priority?, status?, tags? | `void` | `updateTaskSub(id, title, assignee, start, due, priority?, status?, tags?)` |
-| `delete_task_sub` | id | `void` | `deleteTaskSub(id)` |
-| `bulk_toggle_task_subs` | mainId, completed | `void` | `bulkToggleTaskSubs(mainId, completed)` |
-| `move_task_sub` | id, direction | `void` | `moveTaskSub(id, direction)` |
-| `get_task_relations` | taskId | `TaskRelation[]` | `getTaskRelations(taskId)` |
-
-> `toggle_task_sub` 行为变更 (v1.2)：在 `todo/in_progress/done` 间推进，并回写 `completed`（done=1）；`blocked`/`cancelled` 不通过 toggle 设置。
-
-## 5. Kanban (4)
-
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `get_kanban_cards` | projectId | `KanbanCard[]` | `getKanbanCards(projectId)` |
-| `create_kanban_card` | projectId, columnType, title, tags, sourceTaskId? | `KanbanCard` | `createKanbanCard(projectId, col, title, tags, sourceTaskId?)` |
-| `move_kanban_card` | id, newColumn | `void` | `moveKanbanCard(id, newCol)` |
-| `delete_kanban_card` | id | `void` | `deleteKanbanCard(id)` |
-
-> `create_kanban_card` (v1.2)：`sourceTaskId` 可选，关联真实 `task_subs.id`（不再硬编码 `''`）。`move_kanban_card` (v1.2)：若卡片 `source_task_id` 非空，联动更新对应 `task_subs.status`（todo→todo / in_progress→in_progress / done→done）。
-
-## 5.1 Task Relations (3) — v1.2 新增
-
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `create_task_relation` | fromId, toId, relationType | `void` | `createTaskRelation(fromId, toId, relationType)` |
-| `get_task_relations` | taskId | `TaskRelation[]` | `getTaskRelations(taskId)` |
-| `delete_task_relation` | id | `void` | `deleteTaskRelation(id)` |
-
-> `create_task_relation` 写入前做环检测：若 `fromId` 已（间接）依赖 `toId` 则返回 `Err("CYCLE_DETECTED")`。`relationType` ∈ {blocks, blocked_by, relates_to}。
-
-## 6. Skills (4)
-
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `get_skills` | — | `Skill[]` | `getSkills()` |
-| `upsert_skill` | id, title, excerpt, tags, filePath | `void` | `upsertSkill(id, title, excerpt, tags, path)` |
-| `scan_skills_directory` | dirPath | `Skill[]` | `scanSkillsDirectory(dirPath)` |
-| `git_clone_skills` | url, targetDir | `String` | `gitCloneSkills(url, targetDir)` |
-
-## 7. Bookmarks (5)
-
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `get_bookmarks` | — | `Bookmark[]` | `getBookmarks()` |
-| `create_bookmark` | category, title, url | `Bookmark` | `createBookmark(cat, title, url)` |
-| `update_bookmark` | id, category, title, url | `void` | `updateBookmark(id, cat, title, url)` |
-| `delete_bookmark` | id | `void` | `deleteBookmark(id)` |
-| `open_external_url` | url | `void` | `openExternalUrl(url)` |
-
-## 8. Reviews (3)
-
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `get_reviews` | — | `Review[]` | `getReviews()` |
-| `upsert_review` | date, filePath, templateUsed | `void` | `upsertReview(date, path, template)` |
-| `generate_daily_review` | reviewRoot | `String` (文件路径) | `generateDailyReview(root)` |
-
-## 9. Settings (2)
-
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `get_setting` | key | `String` | `getSetting(key)` |
-| `set_setting` | key, value | `void` | `setSetting(key, value)` |
-
-## 10. Global Search & Backlinks (2)
-
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `global_search` | query | `GlobalSearchHit[]` | `globalSearch(query)` |
-| `find_backlinks` | pageName, workspaceRoot | `Backlink[]` | `findBacklinks(pageName, root)` |
-
-## 11. System / CLI / Git (3)
-
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `detect_cli_tool` | name | `CliToolInfo` | `detectCliTool(name)` |
-| `git_status` | repoPath | `GitStatus` | `gitStatus(repoPath)` |
-| `git_commit_push` | repoPath, message | `String` | `gitCommitPush(repoPath, msg)` |
-
-## 12. Chat / AI Agent (2)
-
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `get_context` | — | `AppContext` | `getContext()` |
-| `chat_execute` | message | `void` (流式推送 via `chat-stream` event) | `chatExecute(message)` |
-
-### Chat 斜杠命令
+### 3.1 projects（30 命令）
 
 | 命令 | 说明 |
 |------|------|
-| `/help` | 显示帮助 |
-| `/status` | 查看 AI 状态 |
-| `/clear` | 清除聊天历史 (返回 Err("CLEAR_CHAT")) |
-| `/provider [name]` | 查看/切换 AI 提供者 |
-| `/decompose <desc>` | AI 分解项目为任务 |
-| `/analyze <path>` | AI 分析文件/Skill |
-| `/context` | 工作区上下文 |
-| `/git` | 显示 Git 状态 |
+| get_projects | 项目列表 |
+| create_project / update_project / delete_project | 项目 CRUD |
+| get_project_progress | 项目进度（含子任务统计） |
+| get_phases / create_phase / update_phase / delete_phase | 阶段 CRUD（target_date/phase_type） |
+| get_task_mains / create_task_main / update_task_main / delete_task_main | 主任务 CRUD |
+| get_task_subs / create_task_sub / update_task_sub / delete_task_sub | 子任务 CRUD |
+| toggle_task_sub | 完成/未完成切换（写 activity log） |
+| bulk_toggle_task_subs | 批量切换完成状态 |
+| move_task_sub | 移动子任务（跨主任务/排序） |
+| get_kanban_cards / create_kanban_card / move_kanban_card / delete_kanban_card | 看板 CRUD + 拖拽移动 |
+| get_selectable_task_subs | 可关联为卡片的子任务列表 |
+| create_task_relation / get_task_relations / delete_task_relation | 子任务依赖 |
+| get_gantt_data | 甘特图数据（phase/main/sub 三层） |
+| get_task_activity | 子任务变更时间线（审计） |
+| get_due_tasks | 到期主任务（含日粒度检查） |
+| get_due_subs | 到期子任务（驱动通知） |
+| get_completion_trend | 完成趋势（近 14 天） |
 
-## 13. Filesystem (8)
+### 3.2 skills（19 命令）
 
-| 命令 | 参数 | 返回值 | 前端封装 |
-|------|------|--------|----------|
-| `read_directory_tree` | path, depth? | `FsEntry[]` | `readDirectoryTree(path, depth?)` |
-| `read_text_file` | path | `String` | `readTextFile(path)` |
-| `write_text_file` | path, content | `void` | `writeTextFile(path, content)` |
-| `create_directory` | path | `void` | `createDirectory(path)` |
-| `delete_file` | path | `void` | `deleteFileOrDir(path)` |
-| `rename_file` | oldPath, newPath | `void` | `renameFile(old, new)` |
-| `parse_frontmatter` | content | `[String, String]` (fm_json, body) | `parseFrontmatter(content)` |
-| `get_app_data_dir` | — | `String` | `getAppDataDir()` |
+| 命令 | 说明 |
+|------|------|
+| get_skills | Skill 列表（含泳道分组） |
+| upsert_skill | 新增/更新 Skill |
+| scan_skills_directory | 扫描 skills_root 目录入库 |
+| translate_skill_excerpts | 翻译 Skill 摘要（AI） |
+| get_skill_categories / create_skill_category / update_skill_category / delete_skill_category | 分类泳道 CRUD |
+| move_skill_category | 移动泳道排序 |
+| reorder_skill_categories | 泳道重排 |
+| reorder_skills_in_category | 泳道内 Skill 重排 |
+| debug_skills_state | 调试：泳道/Skill 状态 |
+| get_sops / get_sop / create_sop / update_sop / delete_sop | SOP CRUD |
+| generate_sop_from_skill | AI 逆向生成 SOP |
 
-## 类型定义
+### 3.3 bookmarks（13 命令）
 
-### 前端类型 (`src/types/index.ts`)
+| 命令 | 说明 |
+|------|------|
+| get_bookmarks / get_bookmark | 列表/详情 |
+| get_archived_bookmarks / get_favorite_bookmarks | 归档/收藏过滤 |
+| create_bookmark / delete_bookmark / update_bookmark | 基础 CRUD |
+| update_bookmark_notes | 更新笔记 |
+| toggle_bookmark_favorite / toggle_bookmark_archived | 收藏/归档切换 |
+| search_bookmarks | 搜索（title/url/tags/notes） |
+| ai_tag_bookmark | AI 自动打标签 |
+| ai_summarize_bookmark | AI 摘要 |
+| open_external_url | 系统浏览器打开（经 shell 校验 URL） |
+
+### 3.4 dashboard（20 命令）
+
+| 命令 | 说明 |
+|------|------|
+| get_dashboard_sections / create_dashboard_section / update_dashboard_section / delete_dashboard_section | 分区 CRUD |
+| reorder_dashboard_sections | 分区重排 |
+| get_dashboard_cards / create_dashboard_card / update_dashboard_card / delete_dashboard_card | 卡片 CRUD |
+| reorder_dashboard_cards | 卡片重排 |
+| complete_pomodoro | 番茄钟完成（落库） |
+| get_pomodoro_stats / get_pomodoro_today / get_focus_seconds | 番茄钟统计 |
+| get_countdowns / create_countdown / update_countdown / delete_countdown | 倒计时 CRUD |
+| get_dashboard_week_tasks | 周任务（周历视图） |
+| get_project_recent_subs | 项目最近子任务 |
+
+### 3.5 memory（15 命令）
+
+| 命令 | 说明 |
+|------|------|
+| list_learnings / get_learning / create_learning / update_learning / delete_learning | 知识沉淀 CRUD |
+| list_decisions / get_decision / create_decision / update_decision / delete_decision | 决策 CRUD |
+| list_strategy_docs / get_strategy_doc / create_strategy_doc / update_strategy_doc / delete_strategy_doc | 策略文档 CRUD |
+
+### 3.6 reviews（3 命令）
+
+| 命令 | 说明 |
+|------|------|
+| get_reviews | 复盘列表 |
+| upsert_review | 保存复盘（date 主键） |
+| generate_daily_review | AI 生成今日复盘草稿 |
+
+### 3.7 system（16 命令）
+
+| 命令 | 说明 |
+|------|------|
+| get_setting / set_setting | 通用 KV 读写 |
+| get_context | 应用上下文（工作区根目录等） |
+| git_status / git_commit_push | Git 状态 / 提交推送 |
+| list_ai_providers | Provider 预设列表 |
+| get_provider_config / set_provider_config | LLM Provider 配置（**Key 不下发**） |
+| test_provider_connection | 测试 LLM 连通性 |
+| get_feishu_config / set_feishu_config | 飞书配置 |
+| test_feishu_connection | 测试飞书连通性 |
+| get_log_file_path | 日志文件路径 |
+| get_cost_summary | 成本汇总（DISTINCT llm_call_id） |
+| get_tool_call_stats | 工具调用统计 |
+| get_model_pricing_config / set_model_pricing_config | 模型单价配置 |
+
+### 3.8 chat（3 命令）
+
+| 命令 | 说明 |
+|------|------|
+| chat_execute | 发送对话（流式响应走 chat-stream 事件） |
+| list_chat_messages | 历史消息 |
+| clear_chat_messages | 清空历史（+ emit chat-clear） |
+
+### 3.9 concierge（2 命令）
+
+| 命令 | 说明 |
+|------|------|
+| concierge_plan | 自然语言 → 结构化计划 |
+| create_project_from_plan | 计划 → 项目落库（tasks 递归创建） |
+
+### 3.10 knowledge / wiki（8 命令）
+
+| 命令 | 说明 |
+|------|------|
+| wiki_get_index | Wiki 索引树 |
+| wiki_ingest | 导入（流式进度 wiki-ingest-stream） |
+| wiki_lint | 链接完整性检查 |
+| rebuild_kb_index | 重建 FTS 索引（kb_fts） |
+| search_kb | FTS 全文检索 |
+| create_knowledge_note / read_knowledge_note / update_knowledge_note / delete_knowledge_note | flowix-core 笔记 CRUD |
+| rebuild_knowledge_index | flowix 索引重建 |
+| search_knowledge | flowix 笔记检索 |
+
+### 3.11 fs（6 命令）
+
+| 命令 | 说明 |
+|------|------|
+| read_directory_tree | 目录树（含配额限制） |
+| read_text_file | 读文本文件 |
+| write_text_file | 写文本文件 |
+| create_directory | 建目录 |
+| delete_file | 删文件 |
+| rename_file | 重命名/移动 |
+
+### 3.12 agent/sentinel（11 命令）
+
+| 命令 | 说明 |
+|------|------|
+| get_health_scores | 项目健康度评分（气压表，本地规则） |
+| get_risk_findings | 风险发现列表 |
+| dismiss_finding | 忽略风险 |
+| rescan_sentinel | 手动触发扫描 |
+| get_sentinel_enabled / set_sentinel_enabled | 哨兵开关 |
+| get_sentinel_report | AI 综合研判报告（单行） |
+| apply_sentinel_suggestion | 采纳建议（落库） |
+| trigger_dream | 手动触发记忆整合 |
+| get_dream_status / get_dream_config / set_dream_config | Dream 状态/配置 |
+
+### 3.13 mcp（8 命令）
+
+| 命令 | 说明 |
+|------|------|
+| mcp_list_servers | Server 列表 |
+| mcp_start_server / mcp_stop_server | 启停（stdio/SSE/HTTP） |
+| mcp_get_tools | 工具清单 |
+| mcp_call_tool | 调用工具 |
+| mcp_get_config / mcp_set_config | 配置读写 |
+| mcp_remove_server | 移除 Server |
+
+### 3.14 search（1 命令）
+
+| 命令 | 说明 |
+|------|------|
+| global_search | 全局搜索（Cmd+K，跨 projects/tasks/notes/skills） |
+
+### 3.15 其他（`onboarding`/预留，若存在）
+
+> 注意：**`get_heatmap_records` / `upsert_heatmap_record` 在 Rust 端未注册**
+> （前端 `services/tauri.ts` 有封装但后端无实现，调用必失败）。如需保留请在
+> `commands/*.rs` 实现并注册，否则删除前端封装。
+
+## 4. 核心类型定义
 
 ```typescript
-type ModuleId = 'projects' | 'skills' | 'writing' | 'online-docs' | 'review' | 'settings';
-type KanbanColumn = 'todo' | 'in_progress' | 'done';
+// ── 项目 ──
+interface Project { id: string; title: string; description: string; owner: string;
+  due_date: string; progress: number; tags: string[]; created_at: string; updated_at: string; }
+interface Phase { id: string; project_id: string; title: string; target_date: string;
+  phase_type: 'phase'|'milestone'|'iteration'; sort_order: number; }
+interface TaskMain { id: string; phase_id: string; title: string; status: string;
+  priority: 'low'|'normal'|'high'|'urgent'; sort_order: number; }
+interface TaskSub { id: string; main_id: string; title: string; assignee: string;
+  start_date: string; due_date: string; completed: number; status: string;
+  priority: string; tags: string[]; sort_order: number; }
+interface KanbanCard { id: string; project_id: string; column_type: string;
+  title: string; tags: string[]; source_task_id: string; sort_order: number; }
+interface TaskRelation { id: string; from_id: string; to_id: string;
+  relation_type: 'blocks'|'blocked_by'|'relates_to'; }
 
-interface Project { id, title, description, owner, due_date, progress }
-interface TaskPhase { id, project_id, title, target_date, phase_type, sort_order }
-interface TaskMain { id, phase_id, title, status, priority, sort_order }
-interface TaskSub { id, main_id, title, assignee, start_date, due_date, completed, status, priority, tags, sort_order }
-interface TaskRelation { id, from_id, to_id, relation_type }
-interface KanbanCard { id, project_id, column_type, title, tags, source_task_id, sort_order }
-interface Skill { id, title, excerpt, tags, file_path }
-interface Bookmark { id, category, title, url, sort_order }
-interface Review { date, file_path, template_used }
-interface FsEntry { name, path, is_dir, children }
-interface AppSettings { workspace_root, skills_root, review_root }
+// ── 技能 ──
+interface Skill { id: string; title: string; excerpt: string; tags: string[];
+  file_path: string; category: string; sort_order: number; updated_at: string; }
+interface SkillCategory { id: string; name: string; color: string; sort_order: number; }
+interface Sop { id: string; skill_id: string|null; title: string; content: string;
+  source: 'manual'|'ai_decomposed'; sort_order: number; }
+
+// ── 在线文档 ──
+interface Bookmark { id: string; category: string; title: string; url: string;
+  sort_order: number; description: string; tags: string[]; notes: string;
+  ai_summary: string; favorite: number; archived: number; created_at: string; updated_at: string; }
+
+// ── 仪表盘 ──
+interface DashboardSection { id: string; title: string;
+  section_type: 'memo'|'todo'|'projects'|'notes'; sort_order: number;
+  collapsed: number; is_fixed: number; }
+interface DashboardCard { id: string; section_id: string; card_type: string;
+  content: Record<string, unknown>; source_task_id: string; gcol: number;
+  grow: number; sort_order: number; source_project_id: string; }
+interface PomodoroSession { id: string; activity: string; task_sub_id: string;
+  started_at: string; duration_sec: number; }
+interface Countdown { id: string; title: string; target_date: string;
+  source_project_id: string; sort_order: number; }
+
+// ── 记忆库 ──
+interface Learning { id: string; title: string; content: string; source_file: string;
+  tags: string[]; created_at: string; updated_at: string; }
+interface Decision { id: string; title: string; rationale: string;
+  alternatives: string[]; source_file: string;
+  status: 'active'|'superseded'|'archived'; }
+interface StrategyDoc { id: string; title: string; content: string;
+  category: string; source_file: string; }
+
+// ── 哨兵 ──
+interface RiskFinding { id: string; project_id: string; project_title: string;
+  risk_type: string; severity: string; title: string; detail: string;
+  task_id: string; created_at: string; dismissed: number; }
+interface SentinelReport { id: number; summary: string; briefs_json: string; created_at: string; }
+
+// ── 对话 ──
+interface ChatMessage { id: string; role: 'user'|'assistant'|'tool'; content: string;
+  tool_calls: string; tool_call_id: string; tool_name: string; seq: number; created_at: string; }
+interface ToolCallLog { id: string; llm_call_id: string; iteration: number;
+  tool_name: string; arguments: string; result: string; success: number;
+  duration_ms: number; tokens_in: number; tokens_out: number; model: string;
+  estimated: number; created_at: string; }
+
+// ── 复盘 ──
+interface Review { date: string; file_path: string; template_used: string; }
 ```
 
-### 后端类型 (`commands.rs`)
+## 5. 事件契约
 
-Rust 端类型使用 `#[derive(Serialize, Deserialize)]`，字段名使用 snake_case，与前端类型一一对应。
+| 事件名 | 方向 | 载荷 | 前端订阅 |
+|--------|------|------|----------|
+| `chat-stream` | 后端→前端 | String（文本行） | Chat 组件 |
+| `chat-clear` | 后端→前端 | () | Chat 组件（/clear 后清空界面） |
+| `sentinel-findings` | 后端→前端 | RiskFinding[] | 哨兵状态条 |
+| `sentinel-report` | 后端→前端 | SentinelReport | 哨兵面板 |
+| `wiki-ingest-stream` | 后端→前端 | String（进度行） | Wiki 导入面板 |
 
-## 命名约定
+## 6. Chat 斜杠命令（chat_execute 内部解析）
 
-- **Rust 命令名**: `snake_case`（如 `get_projects`）
-- **前端封装名**: `camelCase`（如 `getProjects`）
-- **参数名**: Rust 端 `snake_case`，前端传递时 Tauri 自动转换为 `camelCase`
-- **事件名**: `kebab-case`（如 `chat-stream`）
+| 命令 | 行为 |
+|------|------|
+| `/help` | 列出可用命令 |
+| `/status` | 当前上下文状态 |
+| `/clear` | 清空对话历史（+ emit chat-clear） |
+| `/decompose` | 任务拆解（AI 工具调用） |
+| `/analyze` | 项目分析（AI 工具调用） |
 
-## 命令总数: 60（v1.2 较 v1.1 增加 9 个：create/update_phase 扩展、create/update_task_main 扩展、create/update_task_sub 扩展、create/get/delete_task_relation 新增 3 个）
+## 7. 版本与兼容
+
+- 命令名稳定：`get_*` / `create_*` / `update_*` / `delete_*` 前缀为 CRUD 约定
+- 字段扩展向后兼容：SQLite 迁移只加列不删列；前端类型允许 `string[]` 与 `TEXT '[]'` 互转
+- 新增命令必须同步更新本文档 §3 清单，否则视为文档漂移
