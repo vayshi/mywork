@@ -18,7 +18,6 @@ import type {
   DashboardCardType,
   PomodoroSession,
   Countdown,
-  HeatmapRecord,
   WeekTaskItem,
   SelectableSub,
   FocusSeconds,
@@ -592,14 +591,6 @@ export const updateCountdown = (
     sourceProjectId: payload.sourceProjectId,
   });
 export const deleteCountdown = (id: string) => safeInvoke<void>('delete_countdown', { id });
-
-// ═════════════════════════════════════════════════════
-// DASHBOARD — HEATMAP
-// ═════════════════════════════════════════════════════
-
-export const getHeatmapRecords = () => safeInvoke<HeatmapRecord[]>('get_heatmap_records');
-export const upsertHeatmapRecord = (date: string, value: number, label?: string) =>
-  safeInvoke<void>('upsert_heatmap_record', { date, value, label });
 
 // ═════════════════════════════════════════════════════
 // DASHBOARD — AGGREGATION HELPERS

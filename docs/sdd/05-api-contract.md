@@ -215,12 +215,6 @@ const { data, loading, reload } = useAsyncData(getProjects, []);
 |------|------|
 | global_search | 全局搜索（Cmd+K，跨 projects/tasks/notes/skills） |
 
-### 3.15 其他（`onboarding`/预留，若存在）
-
-> 注意：**`get_heatmap_records` / `upsert_heatmap_record` 在 Rust 端未注册**
-> （前端 `services/tauri.ts` 有封装但后端无实现，调用必失败）。如需保留请在
-> `commands/*.rs` 实现并注册，否则删除前端封装。
-
 ## 4. 核心类型定义
 
 ```typescript

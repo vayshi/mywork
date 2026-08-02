@@ -336,13 +336,6 @@ export interface Countdown {
   sort_order: number;
 }
 
-/** Heatmap record. */
-export interface HeatmapRecord {
-  date: string;
-  value: number;
-  label: string;
-}
-
 /** Week-calendar aggregation item — derived from task_subs. */
 export interface WeekTaskItem {
   id: string;
