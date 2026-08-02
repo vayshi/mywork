@@ -6,8 +6,19 @@ export function daysUntil(target: string): number {
   if (!target) return Number.POSITIVE_INFINITY;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const t = new Date(target.slice(0, 10));
-  if (Number.isNaN(t.getTime())) return Number.POSITIVE_INFINITY;
+  // 按本地时区解析 YYYY-MM-DD，避免 `new Date('YYYY-MM-DD')` 的 UTC 语义在
+  // 非零时区把「今天」误判为「明天/昨天」（跨午夜偏差 ±1 天）。
+  const parts = target.slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const [y, m, d] = parts;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return Number.POSITIVE_INFINITY;
+  const t = new Date(y, m - 1, d);
+  // 拒绝 2026-02-31 这类会滚动到下月的非法日期
+  if (t.getFullYear() !== y || t.getMonth() !== m - 1 || t.getDate() !== d) {
+    return Number.POSITIVE_INFINITY;
+  }
   return Math.round((t.getTime() - today.getTime()) / 86_400_000);
 }
 

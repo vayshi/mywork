@@ -36,6 +36,7 @@ import type {
   Learning,
   Decision,
   StrategyDoc,
+  Review,
   WikiIndex,
   IngestResult,
   LintResult,
@@ -260,6 +261,8 @@ export const openExternalUrl = (url: string) => safeInvoke<void>('open_external_
 // ═════════════════════════════════════════════════════
 // REVIEWS
 // ═════════════════════════════════════════════════════
+
+export const getReviews = () => safeInvoke<Review[]>('get_reviews');
 
 export const generateDailyReview = (reviewRoot: string) =>
   safeInvoke<string>('generate_daily_review', { reviewRoot });

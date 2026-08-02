@@ -1,0 +1,125 @@
+/* ═══════════════════════════════════════════════════════════════
+   创意 1/2 · 首屏智能体感（HealthOverview）+ 今日聚合（TodayDigest）
+   复用 dashboard.css 的 --db-* oklch 令牌系统
+   ═══════════════════════════════════════════════════════════════ */
+
+.dashboard-header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* ── Health Overview（常驻工作健康度） ── */
+.db-health {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px 6px 12px;
+  border: 1px solid var(--db-border);
+  border-left-width: 3px;
+  border-radius: var(--db-radius-md);
+  background: var(--db-bg-card);
+  box-shadow: var(--db-shadow-widget);
+}
+.db-health--loading {
+  color: var(--db-text-muted);
+  font-size: 13px;
+}
+.db-health-score {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.db-health-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.db-health-label {
+  font-size: 12px;
+  color: var(--db-text-muted);
+}
+.db-health-sub {
+  font-size: 12px;
+  color: var(--db-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.db-health-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+/* ── Today Digest（跨模块今日聚合） ── */
+.db-digest {
+  margin: 4px 0 12px;
+}
+.db-digest-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--db-text-muted);
+  margin: 0 2px 8px;
+  letter-spacing: 0.02em;
+}
+.db-digest-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.db-digest-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--db-border-card);
+  border-radius: var(--db-radius-md);
+  background: var(--db-bg-card);
+  box-shadow: var(--db-shadow-card);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+  font: inherit;
+  color: var(--db-text);
+}
+.db-digest-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--db-shadow-card-hover);
+  border-color: var(--db-border-input-focus);
+}
+.db-digest-card.is-alert {
+  border-color: color-mix(in oklch, var(--db-danger) 45%, transparent);
+}
+.db-digest-card.is-alert .db-digest-value {
+  color: var(--db-danger);
+}
+.db-digest-label {
+  font-size: 13px;
+  color: var(--db-text-muted);
+}
+.db-digest-value {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.db-digest-detail {
+  font-size: 12px;
+  color: var(--db-text-muted);
+}
+
+@media (max-width: 768px) {
+  .db-digest-grid {
+    grid-template-columns: 1fr;
+  }
+  .dashboard-header-right {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}

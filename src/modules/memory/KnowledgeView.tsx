@@ -748,11 +748,13 @@ export default function KnowledgeView() {
       const versions = entries
         .filter((e) => e.name.startsWith(fileNamePrefix) && e.name.endsWith('.md'))
         .map((e) => {
+          // 备份文件名时间戳形如 2026-08-01_04-30-45（写入端 toISOString 后
+          // 冒号转横线、T 转下划线）。这里还原为可读的 `YYYY-MM-DD HH:MM:SS`，
+          // 注意只替换时间部分的横线，保留日期分隔符。
           const ts = e.name
             .replace(fileNamePrefix, '')
-            .replace('.md', '')
-            .replace('_', ' ')
-            .replace(/-/g, ':')
+            .replace(/\.md$/, '')
+            .replace(/^(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})$/, '$1 $2:$3:$4')
             .slice(0, 19);
           return { name: e.name, path: `${historyDir}/${e.name}`, time: ts };
         })

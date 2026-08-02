@@ -249,6 +249,13 @@ export interface DueTask {
   project_name: string;
 }
 
+/** 每日复盘索引条目（来自 reviews 表）。 */
+export interface Review {
+  date: string; // YYYY-MM-DD
+  file_path: string;
+  template_used: string;
+}
+
 /** 时间视图用的子任务（含项目标题），替代前端 N+1 链式查询（U6）。 */
 export interface DueSub {
   id: string;

@@ -13,8 +13,11 @@ import WeekCalendar from './widgets/WeekCalendar';
 import Pomodoro from './widgets/Pomodoro';
 import Countdown from './widgets/Countdown';
 import SentinelBar from './SentinelBar';
+import HealthOverview from './HealthOverview';
+import TodayDigest from './TodayDigest';
 import { logger } from '../../utils/logger';
 import './dashboard.css';
+import './dashboard-ai.css';
 
 /** Section type options offered in the "add section" form. */
 const SECTION_TYPES: { value: DashboardSectionType; label: string }[] = [
@@ -80,8 +83,13 @@ export default function DashboardModule() {
                 })}
               </div>
             </div>
-            <SentinelBar />
+            <div className="dashboard-header-right">
+              <HealthOverview />
+              <SentinelBar />
+            </div>
           </div>
+
+          <TodayDigest />
 
           {sections.length === 0 && (
             <div className="dashboard-empty">

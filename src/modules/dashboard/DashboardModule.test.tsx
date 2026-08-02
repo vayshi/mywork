@@ -16,6 +16,9 @@ vi.mock('@/services/tauri', () => ({
   getHealthScores: vi.fn().mockResolvedValue([]),
   getRiskFindings: vi.fn().mockResolvedValue([]),
   getSentinelEnabled: vi.fn().mockResolvedValue(false),
+  getDueTasks: vi.fn().mockResolvedValue([]),
+  getReviews: vi.fn().mockResolvedValue([]),
+  listLearnings: vi.fn().mockResolvedValue([]),
   getSelectableTaskSubs: vi.fn().mockResolvedValue([]),
   wikiGetIndex: vi.fn().mockResolvedValue({
     wiki_root: '/tmp/wiki',

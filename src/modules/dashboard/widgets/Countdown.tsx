@@ -86,7 +86,7 @@ export default function Countdown() {
                   <div className="countdown-date">{c.target_date.slice(0, 10)}</div>
                 </div>
                 <div className="countdown-days">
-                  {days < 0 ? `+${Math.abs(days)}d` : `${days}d`}
+                  {days < 0 ? `已过${Math.abs(days)}d` : `${days}d`}
                 </div>
                 <button
                   className="countdown-delete"

@@ -198,21 +198,28 @@ describe('useChat', () => {
   });
 
   it('should handle send error gracefully', async () => {
-    const { chatExecute } = await import('@/services/tauri');
-    vi.mocked(chatExecute).mockRejectedValueOnce(new Error('network error'));
+    // 错误路径会触发 logger.error 向 stderr 打印「预期内」的失败日志，
+    // 这里静默掉 console.error 以保持测试输出干净（测试本身断言失败被优雅处理）。
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { chatExecute } = await import('@/services/tauri');
+      vi.mocked(chatExecute).mockRejectedValueOnce(new Error('network error'));
 
-    const { result } = renderHook(() => useChat());
-    await act(async () => {
-      historyDeferred?.resolve([]);
-    });
-    await waitForHistoryLoaded(result);
+      const { result } = renderHook(() => useChat());
+      await act(async () => {
+        historyDeferred?.resolve([]);
+      });
+      await waitForHistoryLoaded(result);
 
-    await act(async () => {
-      await result.current.sendMessage('test');
-    });
+      await act(async () => {
+        await result.current.sendMessage('test');
+      });
 
-    expect(result.current.messages.length).toBe(2);
-    expect(result.current.messages[1].role).toBe('assistant');
-    expect(result.current.isRunning).toBe(false);
+      expect(result.current.messages.length).toBe(2);
+      expect(result.current.messages[1].role).toBe('assistant');
+      expect(result.current.isRunning).toBe(false);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

@@ -9,6 +9,7 @@ import { useNotify } from '@/hooks/useNotify';
 import { useConfirm } from '@/hooks/useConfirm';
 import { useDebounceSave, type SaveState } from '@/hooks/useDebounceSave';
 import KnowledgeView from './KnowledgeView';
+import KnowledgeAssets from './KnowledgeAssets';
 import { logger } from '../../utils/logger';
 import './memory.css';
 
@@ -300,6 +301,8 @@ export default function MemoryModule() {
           ))}
         </div>
       </div>
+
+      <KnowledgeAssets learnings={learnings} decisions={decisions} />
 
       {tab === 'knowledge' ? (
         <div className="memory-knowledge-pane">

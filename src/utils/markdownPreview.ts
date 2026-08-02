@@ -20,6 +20,8 @@ export function renderMarkdownToHtml(md: string): string {
   const isSafeUrl = (url: string): boolean => {
     const trimmed = url.trim().toLowerCase();
     if (trimmed.startsWith('http:') || trimmed.startsWith('https:') || trimmed.startsWith('mailto:')) return true;
+    // 协议相对 URL（//evil.com）会继承当前页面协议发起外部请求，一律拒绝
+    if (trimmed.startsWith('//')) return false;
     return !trimmed.includes(':') || trimmed.startsWith('#');
   };
 
@@ -84,7 +86,9 @@ export function renderMarkdownToHtml(md: string): string {
     processed = processed.replace(/\*(.+?)\*/g, '<em>$1</em>');
     processed = processed.replace(/`(.+?)`/g, '<code>$1</code>');
     processed = processed.replace(/\[(.+?)\]\((.+?)\)/g, (_m, p1, p2) =>
-      isSafeUrl(p2) ? `<a href="${p2}">${p1}</a>` : `<a href="#" rel="noopener">${p1}</a>`,
+      isSafeUrl(p2)
+        ? `<a href="${p2}" rel="noopener noreferrer">${p1}</a>`
+        : `<a href="#" rel="noopener noreferrer">${p1}</a>`,
     );
     out.push(`<p>${processed}</p>`);
   }

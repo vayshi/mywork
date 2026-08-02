@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import SentinelBar from '@/modules/dashboard/SentinelBar';
 import { NotifyProvider } from '@/hooks/useNotify';
 import type { RiskFinding, SentinelReport } from '@/types';
@@ -205,20 +205,22 @@ describe('SentinelBar', () => {
 
     // 模拟后端推送 AI 综合研判报告
     expect(reportCallback).not.toBeNull();
-    reportCallback!({
-      payload: {
-        summary: '整体风险可控，优先处理逾期任务',
-        briefs: [
-          {
-            finding_id: 'f1',
-            root_cause: '排期失误导致逾期',
-            priority: 'P1',
-            suggestions: [
-              { action_type: 'reschedule', target_task_id: 'ts1', label: '推迟到 2026-08-01', payload: '2026-08-01' },
-            ],
-          },
-        ],
-      },
+    act(() => {
+      reportCallback!({
+        payload: {
+          summary: '整体风险可控，优先处理逾期任务',
+          briefs: [
+            {
+              finding_id: 'f1',
+              root_cause: '排期失误导致逾期',
+              priority: 'P1',
+              suggestions: [
+                { action_type: 'reschedule', target_task_id: 'ts1', label: '推迟到 2026-08-01', payload: '2026-08-01' },
+              ],
+            },
+          ],
+        },
+      });
     });
 
     await waitFor(() => {

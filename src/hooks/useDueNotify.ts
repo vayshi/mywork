@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { sendNotification, isPermissionGranted, requestPermission } from '@tauri-apps/plugin-notification';
 import { getDueTasks } from '@/services/tauri';
 import { logger } from '@/utils/logger';
+import { todayKey } from '@/utils/date';
 import type { DueTask } from '@/types';
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 分钟轮询一次
@@ -26,7 +27,7 @@ export function useDueNotify() {
     const check = async () => {
       try {
         const tasks: DueTask[] = await getDueTasks();
-        const today = new Date().toISOString().slice(0, 10);
+        const today = todayKey();
         for (const t of tasks) {
           const due = (t.due_date || '').slice(0, 10);
           if (!due) continue;
