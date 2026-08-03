@@ -74,7 +74,18 @@ const DESTRUCTIVE_VERBS: &[&str] = &["删除", "移除", "清空", "清理"];
 /// L1：知识库相关宾语——中文动词需与任一宾语词**同时**出现才视为破坏性意图
 /// （如“删除旧笔记”→ 删除+笔记；而“清理桌面图片”不含宾语词，不触发）。
 const DESTRUCTIVE_OBJECTS: &[&str] = &[
-    "笔记", "文件", "任务", "项目", "记录", "数据", "分类", "标签", "看板", "卡片", "阶段", "子任务",
+    "笔记",
+    "文件",
+    "任务",
+    "项目",
+    "记录",
+    "数据",
+    "分类",
+    "标签",
+    "看板",
+    "卡片",
+    "阶段",
+    "子任务",
 ];
 
 /// L1：启发式判断 user_msg 是否含破坏性意图（不区分大小写）。
@@ -229,153 +240,154 @@ async fn run_agent_loop(
     // （provider.chat 错误 / emit 失败 / 工具错误），最后都统一保存已产生的消息，
     // 避免整轮对话上下文丢失。
     let loop_result: Result<(), String> = (async {
-    // 3. emit "Thinking" 提示
-    emit_text(app, &format!("Thinking ({}...)", display_name)).await?;
+        // 3. emit "Thinking" 提示
+        emit_text(app, &format!("Thinking ({}...)", display_name)).await?;
 
-    // 4. Agent Loop
-    // U2：合并内置工具 + 已连接 MCP Server 的工具。
-    // U4：飞书配置有效时额外追加 3 个飞书工具（feishu_send_message / list_approvals / read_doc）。
-    // 采用"先 clone connections 释放 std::sync::Mutex 锁，再 await"模式，
-    // 避免 MutexGuard 跨 await 导致 future 非 Send（参考 mcp.rs::auto_connect_from_config）。
-    let tools_spec = {
-        let connections = state
-            .mcp_manager
-            .lock()
-            .map_err(|e| e.to_string())?
-            .connections();
-        // 读取飞书配置，判断是否注册飞书工具（与 list_tools 内部判断保持一致）
-        let feishu_enabled = read_feishu_enabled(state);
-        tools::list_tools_from_connections(&connections, feishu_enabled).await
-    };
-    // U2：按 capability 过滤工具子集（默认剔除 destructive，减少 LLM 误调用）
-    let tools_spec = filter_tools_by_capability(&tools_spec, user_msg);
-    log::info!(
-        "[agent] tools filtered by capability: count={} user_msg_len={}",
-        tools_spec.len(),
-        user_msg.len()
-    );
-    let mut iter = 0;
-    loop {
-        iter += 1;
-        if iter > MAX_ITERATIONS {
-            log::warn!("[agent] loop reached max_iterations={}", MAX_ITERATIONS);
-            emit_text(app, &format!("\n[达到最大迭代次数 {}]", MAX_ITERATIONS)).await?;
-            break;
-        }
+        // 4. Agent Loop
+        // U2：合并内置工具 + 已连接 MCP Server 的工具。
+        // U4：飞书配置有效时额外追加 3 个飞书工具（feishu_send_message / list_approvals / read_doc）。
+        // 采用"先 clone connections 释放 std::sync::Mutex 锁，再 await"模式，
+        // 避免 MutexGuard 跨 await 导致 future 非 Send（参考 mcp.rs::auto_connect_from_config）。
+        let tools_spec = {
+            let connections = state
+                .mcp_manager
+                .lock()
+                .map_err(|e| e.to_string())?
+                .connections();
+            // 读取飞书配置，判断是否注册飞书工具（与 list_tools 内部判断保持一致）
+            let feishu_enabled = read_feishu_enabled(state);
+            tools::list_tools_from_connections(&connections, feishu_enabled).await
+        };
+        // U2：按 capability 过滤工具子集（默认剔除 destructive，减少 LLM 误调用）
+        let tools_spec = filter_tools_by_capability(&tools_spec, user_msg);
+        log::info!(
+            "[agent] tools filtered by capability: count={} user_msg_len={}",
+            tools_spec.len(),
+            user_msg.len()
+        );
+        let mut iter = 0;
+        loop {
+            iter += 1;
+            if iter > MAX_ITERATIONS {
+                log::warn!("[agent] loop reached max_iterations={}", MAX_ITERATIONS);
+                emit_text(app, &format!("\n[达到最大迭代次数 {}]", MAX_ITERATIONS)).await?;
+                break;
+            }
 
-        log::info!("[agent] loop iteration: {}", iter);
-        let (text, tool_calls, usage) = provider
-            .chat(&messages, &system, &tools_spec, &|ev| match ev {
-                StreamEvent::TextDelta(t) => {
-                    let _ = app.emit("chat-stream", t);
+            log::info!("[agent] loop iteration: {}", iter);
+            let (text, tool_calls, usage) = provider
+                .chat(&messages, &system, &tools_spec, &|ev| match ev {
+                    StreamEvent::TextDelta(t) => {
+                        let _ = app.emit("chat-stream", t);
+                    }
+                    StreamEvent::ToolCallDelta(fragment) => {
+                        log::debug!("[agent] tool call delta: {} bytes", fragment.len());
+                    }
+                    StreamEvent::Done => {}
+                })
+                .await?;
+            // U4：日志记录 per-call token 用量（U4-5 将落库到 tool_calls_log）
+            if let Some(u) = &usage {
+                log::info!(
+                    "[agent] loop usage: model={} tokens_in={} tokens_out={} estimated={}",
+                    u.model,
+                    u.tokens_in,
+                    u.tokens_out,
+                    u.estimated
+                );
+            }
+
+            if tool_calls.is_empty() {
+                // 无工具调用，追加最终 assistant 消息并退出
+                messages.push(Message::assistant(&text));
+                // U4：纯文本响应也写入 tool_calls_log（tool_name='(text_response)'），记录 usage
+                log_tool_calls(
+                    state,
+                    iter,
+                    &uuid::Uuid::new_v4().to_string(),
+                    &[],
+                    &[],
+                    &text,
+                    usage.as_ref(),
+                );
+                log::info!(
+                    "[agent] loop done: iterations={} final_text_len={}",
+                    iter,
+                    text.len()
+                );
+                break;
+            }
+
+            // M1：限制每轮工具调用数量，防止 messages 无界膨胀
+            let tool_calls = if tool_calls.len() > MAX_TOOL_CALLS_PER_ITER {
+                log::warn!(
+                    "[agent] truncating tool_calls: count={} cap={}",
+                    tool_calls.len(),
+                    MAX_TOOL_CALLS_PER_ITER
+                );
+                tool_calls[..MAX_TOOL_CALLS_PER_ITER].to_vec()
+            } else {
+                tool_calls
+            };
+
+            // 有工具调用，追加 assistant 消息（含 tool_calls）
+            messages.push(Message::assistant_with_tool_calls(
+                &text,
+                tool_calls.clone(),
+            ));
+
+            // U4：本次 LLM 调用的唯一标识符（所有 tool_call 行共享同一值，便于 U5 去重查询）
+            let llm_call_id = uuid::Uuid::new_v4().to_string();
+
+            // 分发每个工具调用（同步执行，DB 查询不阻塞 tokio runtime 过久）
+            // U4：改用 dispatch_with_timing 获取 duration_ms，供 U5 成本面板展示
+            let mut outcomes: Vec<DispatchOutcome> = Vec::with_capacity(tool_calls.len());
+            for call in &tool_calls {
+                log::info!("[agent] dispatching tool: name={}", call.name);
+                // emit 工具调用提示
+                emit_text(app, &format!("\n[调用工具: {}]", call.name)).await?;
+                let outcome = tools::dispatch_with_timing(state, call).await;
+                match &outcome.result {
+                    Ok(result) => {
+                        log::info!(
+                            "[agent] tool success: name={} result_len={} duration_ms={}",
+                            call.name,
+                            result.len(),
+                            outcome.duration_ms
+                        );
+                        // M3：注入 LLM 前截断超大工具结果，防止撑爆上下文
+                        let result_for_llm = clamp_tool_result(result);
+                        messages.push(Message::tool_result(&call.id, &result_for_llm, &call.name));
+                    }
+                    Err(e) => {
+                        log::error!(
+                            "[agent] tool failed: name={} error={} duration_ms={}",
+                            call.name,
+                            e,
+                            outcome.duration_ms
+                        );
+                        // 使用 serde_json 构造错误负载，避免手工转义导致的 JSON 损坏（R7）
+                        let err_payload = serde_json::json!({ "error": e }).to_string();
+                        messages.push(Message::tool_result(&call.id, &err_payload, &call.name));
+                    }
                 }
-                StreamEvent::ToolCallDelta(fragment) => {
-                    log::debug!("[agent] tool call delta: {} bytes", fragment.len());
-                }
-                StreamEvent::Done => {}
-            })
-            .await?;
-        // U4：日志记录 per-call token 用量（U4-5 将落库到 tool_calls_log）
-        if let Some(u) = &usage {
-            log::info!(
-                "[agent] loop usage: model={} tokens_in={} tokens_out={} estimated={}",
-                u.model,
-                u.tokens_in,
-                u.tokens_out,
-                u.estimated
-            );
-        }
-
-        if tool_calls.is_empty() {
-            // 无工具调用，追加最终 assistant 消息并退出
-            messages.push(Message::assistant(&text));
-            // U4：纯文本响应也写入 tool_calls_log（tool_name='(text_response)'），记录 usage
+                outcomes.push(outcome);
+            }
+            // U4：写入 tool_calls_log 表（每个 tool_call 一行，共享 llm_call_id 与 usage）
             log_tool_calls(
                 state,
                 iter,
-                &uuid::Uuid::new_v4().to_string(),
-                &[],
-                &[],
+                &llm_call_id,
+                &tool_calls,
+                &outcomes,
                 &text,
                 usage.as_ref(),
             );
-            log::info!(
-                "[agent] loop done: iterations={} final_text_len={}",
-                iter,
-                text.len()
-            );
-            break;
+            // 继续循环，让 LLM 基于工具结果继续生成
         }
-
-        // M1：限制每轮工具调用数量，防止 messages 无界膨胀
-        let tool_calls = if tool_calls.len() > MAX_TOOL_CALLS_PER_ITER {
-            log::warn!(
-                "[agent] truncating tool_calls: count={} cap={}",
-                tool_calls.len(),
-                MAX_TOOL_CALLS_PER_ITER
-            );
-            tool_calls[..MAX_TOOL_CALLS_PER_ITER].to_vec()
-        } else {
-            tool_calls
-        };
-
-        // 有工具调用，追加 assistant 消息（含 tool_calls）
-        messages.push(Message::assistant_with_tool_calls(
-            &text,
-            tool_calls.clone(),
-        ));
-
-        // U4：本次 LLM 调用的唯一标识符（所有 tool_call 行共享同一值，便于 U5 去重查询）
-        let llm_call_id = uuid::Uuid::new_v4().to_string();
-
-        // 分发每个工具调用（同步执行，DB 查询不阻塞 tokio runtime 过久）
-        // U4：改用 dispatch_with_timing 获取 duration_ms，供 U5 成本面板展示
-        let mut outcomes: Vec<DispatchOutcome> = Vec::with_capacity(tool_calls.len());
-        for call in &tool_calls {
-            log::info!("[agent] dispatching tool: name={}", call.name);
-            // emit 工具调用提示
-            emit_text(app, &format!("\n[调用工具: {}]", call.name)).await?;
-            let outcome = tools::dispatch_with_timing(state, call).await;
-            match &outcome.result {
-                Ok(result) => {
-                    log::info!(
-                        "[agent] tool success: name={} result_len={} duration_ms={}",
-                        call.name,
-                        result.len(),
-                        outcome.duration_ms
-                    );
-                    // M3：注入 LLM 前截断超大工具结果，防止撑爆上下文
-                    let result_for_llm = clamp_tool_result(result);
-                    messages.push(Message::tool_result(&call.id, &result_for_llm, &call.name));
-                }
-                Err(e) => {
-                    log::error!(
-                        "[agent] tool failed: name={} error={} duration_ms={}",
-                        call.name,
-                        e,
-                        outcome.duration_ms
-                    );
-                    // 使用 serde_json 构造错误负载，避免手工转义导致的 JSON 损坏（R7）
-                    let err_payload = serde_json::json!({ "error": e }).to_string();
-                    messages.push(Message::tool_result(&call.id, &err_payload, &call.name));
-                }
-            }
-            outcomes.push(outcome);
-        }
-        // U4：写入 tool_calls_log 表（每个 tool_call 一行，共享 llm_call_id 与 usage）
-        log_tool_calls(
-            state,
-            iter,
-            &llm_call_id,
-            &tool_calls,
-            &outcomes,
-            &text,
-            usage.as_ref(),
-        );
-        // 继续循环，让 LLM 基于工具结果继续生成
-    }
-    Ok(())
-    }).await;
+        Ok(())
+    })
+    .await;
 
     // 5. 持久化本次新增的消息（跳过历史部分）——无论 loop 成功/失败均保存（H1）
     let new_messages = &messages[history_len..];
@@ -931,7 +943,8 @@ mod tests {
             .find(|t| t.name == "create_kb_note")
             .expect("create_kb_note 应已注册");
         assert_eq!(
-            create.capability, capability::RESEARCH,
+            create.capability,
+            capability::RESEARCH,
             "create_kb_note 不应归 DESTRUCTIVE（append-only 最低风险）"
         );
         // 无破坏性关键词的自然语言（如「记一条笔记」）下工具必须可见

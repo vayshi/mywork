@@ -588,7 +588,11 @@ fn dispatch_search_kb(state: &AppState, args: serde_json::Value) -> Result<Strin
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(5).clamp(1, 50);
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(5)
+        .clamp(1, 50);
     let hits = search_business_kb_impl(state, query, Some(limit))?;
     serde_json::to_string(&ToolResult {
         success: true,
@@ -775,7 +779,11 @@ fn dispatch_rename_kb_tag(state: &AppState, args: serde_json::Value) -> Result<S
 /// 执行 list_projects 工具调用。
 fn dispatch_list_projects(state: &AppState, args: serde_json::Value) -> Result<String, String> {
     // M2：limit clamp 到 [1, 50]
-    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(20).clamp(1, 50);
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(20)
+        .clamp(1, 50);
     let db = state.db.lock().map_err(|e| e.to_string())?;
     let mut stmt = db
         .prepare("SELECT id, title, description, owner, due_date, progress, tags FROM projects ORDER BY created_at DESC LIMIT ?1")
@@ -893,7 +901,11 @@ fn dispatch_list_tasks(state: &AppState, args: serde_json::Value) -> Result<Stri
 /// 执行 list_recent_decisions 工具调用。
 fn dispatch_list_decisions(state: &AppState, args: serde_json::Value) -> Result<String, String> {
     // M2：limit clamp 到 [1, 50]
-    let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(10).clamp(1, 50);
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(10)
+        .clamp(1, 50);
     let db = state.db.lock().map_err(|e| e.to_string())?;
     let mut stmt = db
         .prepare("SELECT id, title, rationale, status, created_at FROM decisions ORDER BY created_at DESC LIMIT ?1")
@@ -1021,7 +1033,10 @@ async fn dispatch_feishu_list_approvals(
         .get("user_id")
         .and_then(|v| v.as_str())
         .ok_or("user_id required")?;
-    let limit = args.get("limit").and_then(|v| v.as_i64()).map(|n| n.clamp(1, 50) as u32);
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .map(|n| n.clamp(1, 50) as u32);
 
     let config = require_feishu_config(state)?;
     let mut client = state.feishu_client.lock().await;

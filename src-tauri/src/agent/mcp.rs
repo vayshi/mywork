@@ -180,10 +180,7 @@ impl McpServerConnection {
                     .await
                     .map_err(|_| {
                         // L5：日志不打印完整 url（可能含 user:pass 凭据）
-                        log::warn!(
-                            "[mcp] start sse timeout: name={}",
-                            self.config.name
-                        );
+                        log::warn!("[mcp] start sse timeout: name={}", self.config.name);
                         format!(
                             "MCP Server '{}' (URL: {}) 初始化握手超时（{}s）",
                             self.config.name,

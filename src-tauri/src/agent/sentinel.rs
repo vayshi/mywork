@@ -599,10 +599,7 @@ pub fn persist_findings(conn: &Connection, findings: &[RiskFinding]) {
         .iter()
         .filter(|f| {
             !dismissed.iter().any(|(p, t, tid, title)| {
-                p == &f.project_id
-                    && t == &f.risk_type
-                    && tid == &f.task_id
-                    && title == &f.title
+                p == &f.project_id && t == &f.risk_type && tid == &f.task_id && title == &f.title
             })
         })
         .collect();

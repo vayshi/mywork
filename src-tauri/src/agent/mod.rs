@@ -47,9 +47,8 @@ pub async fn emit_text(app: &AppHandle, text: &str, log_tag: &str) -> Result<(),
 pub fn redact_url_secrets(s: &str) -> String {
     static USERINFO_RE: OnceLock<regex::Regex> = OnceLock::new();
     static PARAM_RE: OnceLock<regex::Regex> = OnceLock::new();
-    let userinfo_re = USERINFO_RE.get_or_init(|| {
-        regex::Regex::new(r"://[^/@\s]+@").expect("invalid userinfo regex")
-    });
+    let userinfo_re = USERINFO_RE
+        .get_or_init(|| regex::Regex::new(r"://[^/@\s]+@").expect("invalid userinfo regex"));
     let param_re = PARAM_RE.get_or_init(|| {
         regex::Regex::new(r"(?i)([?&](?:api[_-]?key|key|token|secret|signature|auth)=)[^&\s]+")
             .expect("invalid param regex")

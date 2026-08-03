@@ -63,10 +63,16 @@ impl RllmProtocol {
     }
 
     /// 映射到 rllm 的 `LLMBackend`。
+    ///
+    /// 注意：`OpenAICompatible` 映射到 `LLMBackend::OpenRouter` 而非 `LLMBackend::OpenAI`。
+    /// 原因：rllm 1.3.8 的 `LLMBackend::OpenAI` 使用 OpenAI Responses API（`/responses` 端点），
+    /// 该端点仅 OpenAI 官方支持；火山引擎/DeepSeek/SiliconFlow 等兼容服务只支持 `/chat/completions`。
+    /// `LLMBackend::OpenRouter` 底层是 `OpenAICompatibleProvider<OpenRouterConfig>`，
+    /// 使用标准 `chat/completions` 端点且支持自定义 `base_url`，适合所有 OpenAI 兼容服务。
     pub fn to_backend(self) -> LLMBackend {
         match self {
             Self::Anthropic => LLMBackend::Anthropic,
-            Self::OpenAICompatible => LLMBackend::OpenAI,
+            Self::OpenAICompatible => LLMBackend::OpenRouter,
             Self::Google => LLMBackend::Google,
             Self::Ollama => LLMBackend::Ollama,
         }
@@ -363,9 +369,10 @@ mod tests {
     fn protocol_to_backend_maps_correctly() {
         // 核心映射断言：四大协议各自落到正确的 rllm LLMBackend。
         assert_eq!(RllmProtocol::Anthropic.to_backend(), LLMBackend::Anthropic);
+        // OpenAICompatible → OpenRouter（使用 chat/completions，非 Responses API）
         assert_eq!(
             RllmProtocol::OpenAICompatible.to_backend(),
-            LLMBackend::OpenAI
+            LLMBackend::OpenRouter
         );
         assert_eq!(RllmProtocol::Google.to_backend(), LLMBackend::Google);
         assert_eq!(RllmProtocol::Ollama.to_backend(), LLMBackend::Ollama);
@@ -382,7 +389,10 @@ mod tests {
             normalize_base_url("https://api.openai.com/v1"),
             "https://api.openai.com/v1/"
         );
-        assert_eq!(normalize_base_url("https://api.deepseek.com"), "https://api.deepseek.com/");
+        assert_eq!(
+            normalize_base_url("https://api.deepseek.com"),
+            "https://api.deepseek.com/"
+        );
         // 已有尾部斜杠 → 去重后保留一个
         assert_eq!(
             normalize_base_url("https://ark.cn-beijing.volces.com/api/v3/"),
