@@ -9,7 +9,7 @@ Personal OS 是一款 **Local-first（本地优先）** 的个人操作系统桌
 | 原则 | 说明 |
 |------|------|
 | **Local-first** | 数据存储在本地 SQLite + 文件系统，不依赖云端 |
-| **AI-native** | 内置 **rllm HTTP Provider** 统一适配（OpenAI 兼容 / Anthropic / Gemini / Ollama）；前端**零 Key**，全部 LLM 调用收口 Rust `adapter` 层 |
+| **AI-native** | 内置 **rllm HTTP Provider** 统一适配（OpenAI 兼容 / Anthropic / Gemini / Ollama）；前端**零 Key**（掩码回读），密钥存 OS 钥匙串，全部 LLM 调用收口 Rust `adapter` 层 |
 | **Markdown-first** | 所有内容以 `.md` 格式存储，可移植、可版本控制 |
 | **主动智能体** | 哨兵主动扫描风险、Dream 自动沉淀记忆、Concierge 统一自然语言入口，知识复利累积 |
 
@@ -36,7 +36,7 @@ Personal OS 已演进为**本地优先个人智能体**，核心由 Rust 端 Age
 - **哨兵 Sentinel**：跨模块常驻值守。本地规则气压表（零 LLM）+ AI 风险研判（5+1 类风险），建议可一键采纳；前端仅展示，不持有 API Key。
 - **Dream 记忆整合**：后台整合对话历史，AI 生成结构化 `learnings` 写入记忆库，实现知识复利。
 - **Concierge 统一入口**：自然语言 → 结构化计划 → 项目落库；LLM 不可用时降级为斜杠白名单。
-- **adapter 安全边界**：所有 LLM 调用经 `adapter` 层；Key 仅存 `settings` 表，永不下发前端。
+- **adapter 安全边界**：所有 LLM 调用经 `adapter` 层；Key 存 OS 钥匙串（keyring），`settings` 表仅存非敏感配置，永不下发前端。
 
 Agent 能力由 `agent/` 子系统承载：loop_runner（执行）、sentinel（哨兵）、dream（整合）、mcp（工具）、tools（工具定义）。
 
@@ -47,7 +47,7 @@ Agent 能力由 `agent/` 子系统承载：loop_runner（执行）、sentinel（
 - **编辑器**：CodeMirror 6（写作室 + 知识库统一，已移除 TipTap 冗余依赖）
 - **后端**：Rust + SQLite（rusqlite + FTS5）
 - **IPC**：163 个 Tauri 命令；24 张数据表
-- **AI 适配**：rllm HTTP Provider（OpenAI 兼容 / Anthropic / Gemini / Ollama），Key 仅存本地
+- **AI 适配**：rllm HTTP Provider（OpenAI 兼容 / Anthropic / Gemini / Ollama），Key 存本机 OS 钥匙串
 
 ## 前置要求
 
@@ -116,7 +116,7 @@ personal-os/
 - CSP 策略收敛（style-src 仍需 nonce 优化，列为技术债）；Isolation Pattern 启用
 - 权限最小化（capabilities）
 - 文件系统访问经路径校验，防目录遍历
-- **前端绝不持有 LLM Key**，所有 AI 调用经 Rust `adapter` 层
+- **前端绝不持有 LLM Key**（脱敏回读），密钥存 OS 钥匙串（keyring crate），所有 AI 调用经 Rust `adapter` 层
 
 ## 路线图
 

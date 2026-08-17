@@ -5,13 +5,14 @@
 // 仅维护 kb_fts 虚拟索引，不改业务数据，故 rebuild 不 mark dirty。
 
 use crate::db::AppState;
+use crate::knowledge_core::collect_note_bodies_for_index;
 use rusqlite::params;
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct KbHit {
-    pub source_type: String, // 'project' | 'task' | 'note' | 'skill' | 'bookmark' | 'learning' | 'decision' | 'strategy'
+    pub source_type: String, // 'project' | 'task' | 'note' | 'skill' | 'bookmark' | 'learning' | 'decision' | 'strategy' | 'note_file'
     pub source_id: String,
     pub title: String,
     pub snippet: String,
@@ -71,6 +72,9 @@ pub fn delete_kb_entry(conn: &rusqlite::Connection, source_type: &str, source_id
 pub fn rebuild_kb_index_impl(state: &AppState) -> Result<usize, String> {
     let start = std::time::Instant::now();
     log::info!("[knowledge] rebuild_kb_index: start");
+    // 先收集知识笔记：collect_note_bodies_for_index 内部独立持有并释放 knowledge 写锁，
+    // 在此先完成，避免与下方主库 db 锁同时持有造成双锁死锁。
+    let note_files = collect_note_bodies_for_index(state)?;
     let mut conn = state.db.lock().map_err(|e| {
         log::error!(
             "[knowledge] rebuild_kb_index db lock failed: duration_ms={} error={}",
@@ -99,7 +103,7 @@ pub fn rebuild_kb_index_impl(state: &AppState) -> Result<usize, String> {
         e.to_string()
     })?;
 
-    let count: usize = tx
+    let mut count: usize = tx
         .execute(
             "INSERT INTO kb_fts(source_type, source_id, title, body, project_id) \
              SELECT 'project', id, title, description, id FROM projects",
@@ -204,6 +208,25 @@ pub fn rebuild_kb_index_impl(state: &AppState) -> Result<usize, String> {
             e.to_string()
         })?;
 
+    // 知识库笔记（knowledge_core 的 .md 文件）：source_type='note_file'，
+    // 区别于 dashboard 卡片的 'note'，避免 source_id 冲突；project_id 恒为 NULL。
+    for (source_id, title, body) in &note_files {
+        tx.execute(
+            "INSERT INTO kb_fts(source_type, source_id, title, body, project_id) \
+             VALUES (?1, ?2, ?3, ?4, NULL)",
+            params!["note_file", source_id, title, body],
+        )
+        .map_err(|e| {
+            log::error!(
+                "[knowledge] rebuild_kb_index insert note_file failed: id={} error={}",
+                source_id,
+                e
+            );
+            e.to_string()
+        })?;
+        count += 1;
+    }
+
     tx.commit().map_err(|e| {
         log::error!(
             "[knowledge] rebuild_kb_index commit failed: duration_ms={} error={}",
@@ -220,9 +243,26 @@ pub fn rebuild_kb_index_impl(state: &AppState) -> Result<usize, String> {
     Ok(count)
 }
 
+/// 全量重建 FTS 索引命令。
+///
+/// 重建是秒级同步 DB 操作（多表扫描 + 批量插入），必须用 `spawn_blocking`
+/// 放到 blocking 线程池执行——若直接占用 tokio worker 线程，期间会阻塞
+/// 哨兵/聊天等其它异步命令，且全程持有全局 DB 互斥锁。与 sentinel.rs 的
+/// `run_scan_and_emit`、dream.rs 的 `run_dream_cycle` 保持同一模式。
 #[tauri::command]
-pub async fn rebuild_kb_index(state: State<'_, AppState>) -> Result<usize, String> {
-    rebuild_kb_index_impl(&state)
+pub async fn rebuild_kb_index(app: tauri::AppHandle) -> Result<usize, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        rebuild_kb_index_impl(state.inner())
+    })
+    .await
+    .map_err(|e| {
+        log::error!(
+            "[knowledge] rebuild_kb_index spawn_blocking join failed: error={}",
+            e
+        );
+        format!("rebuild_kb_index join failed: {e}")
+    })?
 }
 
 /// 检索核心（同步，供命令与测试复用）。
@@ -763,7 +803,7 @@ mod tests {
     use crate::db::{init_database, AppState};
     use rusqlite::Connection;
     use std::sync::atomic::AtomicBool;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, RwLock};
     use tokio::sync::Notify;
 
     fn test_state() -> AppState {
@@ -779,7 +819,47 @@ mod tests {
                 crate::adapter::feishu::FeishuClient::new().unwrap(),
             )),
             knowledge: crate::db::mock_knowledge(),
+            agent_cancel: Arc::new(AtomicBool::new(false)),
+            agent_inbox: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         }
+    }
+
+    /// 构造一个已注册默认知识笔记本的 AppState（与生产 setup 同款初始化），
+    /// 供"笔记纳入 kb_fts 索引"相关测试使用。
+    fn test_state_with_knowledge() -> AppState {
+        let mut st = test_state();
+        let dir = std::env::temp_dir().join(format!("po_kb_idx_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mf = flowix_core::memo_file::MemoFile::new(dir.clone());
+        crate::knowledge_core::ensure_default_notebook(&dir, &mf).unwrap();
+        st.knowledge = Arc::new(RwLock::new(mf));
+        st
+    }
+
+    #[test]
+    fn test_kb_rebuild_indexes_knowledge_note_files() {
+        let state = test_state_with_knowledge();
+        // 经生产路径创建一篇知识笔记（写入 knowledge vault）
+        crate::knowledge_core::create_kb_impl(
+            &state,
+            "经典力学复习",
+            "# 经典力学复习\n\n牛顿第二定律 F=ma 是经典力学核心。",
+            &[],
+        )
+        .expect("create note should succeed");
+
+        let count = rebuild_kb_index_impl(&state).unwrap();
+        // 笔记全文应被纳入 kb_fts，可被检索（source_type='note_file'）
+        let hits = search_kb_impl(&state, "经典力学".to_string(), None).unwrap();
+        assert!(
+            hits.iter().any(|h| h.source_type == "note_file"),
+            "知识笔记应纳入 kb_fts 索引并可检索，命中：{:?}",
+            hits
+        );
+
+        // 幂等：重复 rebuild 索引行数不变
+        let c2 = rebuild_kb_index_impl(&state).unwrap();
+        assert_eq!(count, c2, "重复 rebuild 应为幂等");
     }
 
     #[test]
@@ -1074,5 +1154,52 @@ mod tests {
             rebuild_hits.len(),
             "增量与全量重建结果行数应一致"
         );
+    }
+
+    // ── make_snippet 纯函数：片段截断 / UTF-8 边界 / 省略号 ──
+
+    #[test]
+    fn make_snippet_empty_text_returns_empty() {
+        assert_eq!(make_snippet("", "q"), "");
+    }
+
+    #[test]
+    fn make_snippet_no_match_returns_prefix() {
+        assert_eq!(make_snippet("abcde", "xyz"), "abcde");
+        // 超过 32 字符且无匹配时截断到前 32 字符
+        let long = "x".repeat(50);
+        let s = make_snippet(&long, "none");
+        assert_eq!(s, "x".repeat(32));
+    }
+
+    #[test]
+    fn make_snippet_centers_on_match_with_ellipses() {
+        // 匹配词深居中：前后文均超过 16 字符截断窗口，两端都应带省略号。
+        let text = "MMMM0000000000000000TARGET0000000000000000NNNN";
+        let s = make_snippet(text, "TARGET");
+        assert!(s.contains("TARGET"), "片段应包含匹配词: {s}");
+        assert!(s.starts_with('…'), "前置被截断应带省略号: {s}");
+        assert!(s.ends_with('…'), "后置被截断应带省略号: {s}");
+    }
+
+    #[test]
+    fn make_snippet_match_at_start_has_no_leading_ellipsis() {
+        let text = "TARGET000000000000000000000000000";
+        let s = make_snippet(text, "TARGET");
+        assert!(s.contains("TARGET"));
+        assert!(!s.starts_with('…'), "匹配在开头不应有前置省略号: {s}");
+    }
+
+    #[test]
+    fn make_snippet_short_text_no_ellipsis() {
+        assert_eq!(make_snippet("TARGET", "TARGET"), "TARGET");
+    }
+
+    #[test]
+    fn make_snippet_handles_chinese_boundary() {
+        // 中文是多字节 UTF-8；按 char 边界截断不应产生非法 UTF-8 序列。
+        let text = "前后文内容TARGET更多的中文内容用于测试片段截断边界";
+        let s = make_snippet(text, "TARGET");
+        assert!(s.contains("TARGET"), "中文上下文片段应含匹配词: {s}");
     }
 }

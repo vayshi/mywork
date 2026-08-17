@@ -85,7 +85,9 @@ pub fn read_http_config(state: &crate::db::AppState) -> Option<crate::adapter::R
         base_url: String,
     }
     let raw: RawConfig = serde_json::from_str(&json).ok()?;
-    if raw.api_key.is_empty() || raw.model.is_empty() {
+    // keyring 优先、settings JSON 明文兜底（存量明文由启动迁移一次性搬迁）
+    let api_key = crate::secrets::read_secret(crate::secrets::KEY_PROVIDER_API_KEY, &raw.api_key);
+    if api_key.is_empty() || raw.model.is_empty() {
         return None;
     }
     let preset = crate::adapter::list_provider_presets()
@@ -100,7 +102,7 @@ pub fn read_http_config(state: &crate::db::AppState) -> Option<crate::adapter::R
     Some(RllmProviderConfig {
         provider_id: raw.provider,
         protocol,
-        api_key: raw.api_key,
+        api_key,
         model: raw.model,
         base_url,
     })

@@ -301,6 +301,73 @@ use serde::Deserialize;
 /// settings 表中存储 provider 配置的 key。
 const PROVIDER_CONFIG_KEY: &str = "ai_provider_config";
 
+/// 密钥脱敏前缀。真实 API Key / Secret 均为 ASCII，不会与该前缀冲突。
+const SECRET_MASK_PREFIX: &str = "••••";
+
+/// 脱敏回读：非空密钥返回 `••••` + 后 4 位（长度 ≤4 的短密钥只返回前缀）；
+/// 空密钥原样返回空串。前端表单只回填掩码，真实密钥永不下发 WebView，
+/// 对齐 README「前端零 Key」的安全契约。
+fn mask_secret(secret: &str) -> String {
+    let char_count = secret.chars().count();
+    if char_count == 0 {
+        return String::new();
+    }
+    if char_count <= 4 {
+        return SECRET_MASK_PREFIX.to_string();
+    }
+    let tail: String = secret
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{SECRET_MASK_PREFIX}{tail}")
+}
+
+/// 判断前端回传的密钥是否为脱敏占位值（即用户未修改，仅回填了掩码）。
+fn is_masked_secret(s: &str) -> bool {
+    s.starts_with(SECRET_MASK_PREFIX)
+}
+
+/// Option 版本脱敏：None/空串 保持原样，非空转掩码。
+fn mask_secret_opt(secret: &Option<String>) -> Option<String> {
+    secret.as_ref().map(|v| mask_secret(v))
+}
+
+/// Option 版本保留逻辑：前端回传掩码（用户未改）时恢复为已存储的真实值；
+/// 无已存储值时落为 None（视为未配置，后续连接测试会给出明确错误）。
+fn resolve_masked_opt(incoming: &mut Option<String>, stored: Option<String>) {
+    if let Some(v) = incoming {
+        if is_masked_secret(v) {
+            *incoming = stored;
+        }
+    }
+}
+
+/// 单个敏感字段的钥匙串落库：非空新值写 keyring（成功后从 JSON 字段清空，即 None）；
+/// 空串视为用户主动清除 → 删除 keyring 条目；None 表示未提供，保持不动。
+/// keyring 写入失败时保留明文字段并记 warn（降级，功能不中断）。
+fn store_secret_field(field: &mut Option<String>, entry: &str) {
+    match field {
+        Some(v) if !v.is_empty() => {
+            if crate::secrets::set_secret(entry, v).is_ok() {
+                *field = None;
+            } else {
+                log::warn!(
+                    "[system] keyring unavailable, keeping plaintext in settings: entry={}",
+                    entry
+                );
+            }
+        }
+        Some(v) if v.is_empty() => {
+            let _ = crate::secrets::delete_secret(entry);
+        }
+        _ => {}
+    }
+}
+
 /// Provider 配置（用户在设置页填写并保存到 settings 表）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
@@ -323,13 +390,11 @@ pub fn list_ai_providers() -> Vec<ProviderPreset> {
     list_provider_presets()
 }
 
-/// 读取当前保存的 provider 配置。
-#[tauri::command]
-pub fn get_provider_config(state: State<AppState>) -> Result<ProviderConfig, String> {
-    let db = state.db.lock().map_err(|e| {
-        log::error!("[system] get_provider_config db lock failed: error={}", e);
-        e.to_string()
-    })?;
+/// 从 settings 表读取 provider 配置（内部 loader，返回**未脱敏**的真实值）。
+/// 配置缺失时返回全空默认值；JSON 损坏时返回 Err。
+/// `api_key` 采用「keyring 优先、settings JSON 明文兜底」的只读合并：
+/// 存量明文由启动时的 `secrets::migrate_legacy_secrets` 一次性搬迁。
+fn load_provider_config(db: &rusqlite::Connection) -> Result<ProviderConfig, String> {
     let json: String = db
         .query_row(
             "SELECT value FROM settings WHERE key=?1",
@@ -337,7 +402,7 @@ pub fn get_provider_config(state: State<AppState>) -> Result<ProviderConfig, Str
             |r| r.get(0),
         )
         .unwrap_or_else(|e| {
-            log::warn!("[system] get_provider_config query failed: error={}", e);
+            log::warn!("[system] load_provider_config query failed: error={}", e);
             String::new()
         });
     if json.is_empty() {
@@ -348,23 +413,65 @@ pub fn get_provider_config(state: State<AppState>) -> Result<ProviderConfig, Str
             base_url: String::new(),
         });
     }
-    serde_json::from_str(&json).map_err(|e| {
-        log::error!("[system] get_provider_config parse failed: error={}", e);
+    let mut cfg: ProviderConfig = serde_json::from_str(&json).map_err(|e| {
+        log::error!("[system] load_provider_config parse failed: error={}", e);
         e.to_string()
-    })
+    })?;
+    cfg.api_key = crate::secrets::read_secret(crate::secrets::KEY_PROVIDER_API_KEY, &cfg.api_key);
+    Ok(cfg)
+}
+
+/// 读取当前保存的 provider 配置。
+///
+/// 安全契约（前端零 Key）：返回的 `api_key` 已脱敏为 `••••` + 后 4 位，
+/// 真实密钥不出 Rust 边界。前端保存时若回传掩码占位值，`set_provider_config`
+/// 会自动保留已存储的真实密钥。
+#[tauri::command]
+pub fn get_provider_config(state: State<AppState>) -> Result<ProviderConfig, String> {
+    let db = state.db.lock().map_err(|e| {
+        log::error!("[system] get_provider_config db lock failed: error={}", e);
+        e.to_string()
+    })?;
+    let mut cfg = load_provider_config(&db)?;
+    cfg.api_key = mask_secret(&cfg.api_key);
+    Ok(cfg)
 }
 
 /// 保存 provider 配置到 settings 表。
+///
+/// 密钥保留逻辑：`api_key` 为脱敏占位值（`••••…`，即用户未修改仅回填）时，
+/// 保留 settings 表中已存储的真实密钥；无已存储密钥则报错，避免把掩码当真 key 落库。
 #[tauri::command]
 pub fn set_provider_config(state: State<AppState>, config: ProviderConfig) -> Result<(), String> {
     log::info!("[system] set_provider_config: provider={}", config.provider);
-    let json = serde_json::to_string(&config).map_err(|e| {
-        log::error!("[system] set_provider_config serialize failed: error={}", e);
-        format!("序列化失败: {}", e)
-    })?;
+    let mut config = config;
     let db = state.db.lock().map_err(|e| {
         log::error!("[system] set_provider_config db lock failed: error={}", e);
         e.to_string()
+    })?;
+    if is_masked_secret(&config.api_key) {
+        let stored = load_provider_config(&db)?;
+        if stored.api_key.is_empty() {
+            return Err("检测到掩码占位值：请完整填写 API Key 后再保存".to_string());
+        }
+        config.api_key = stored.api_key;
+    }
+    // 密钥优先写 OS 钥匙串，settings JSON 只存脱敏后的空串；
+    // keyring 不可用时降级为明文存储并记 warn（功能不中断，启动迁移会再尝试搬迁）。
+    if config.api_key.is_empty() {
+        let _ = crate::secrets::delete_secret(crate::secrets::KEY_PROVIDER_API_KEY);
+    } else if crate::secrets::set_secret(crate::secrets::KEY_PROVIDER_API_KEY, &config.api_key)
+        .is_ok()
+    {
+        config.api_key = String::new();
+    } else {
+        log::warn!(
+            "[system] set_provider_config: keyring unavailable, fallback to settings plaintext"
+        );
+    }
+    let json = serde_json::to_string(&config).map_err(|e| {
+        log::error!("[system] set_provider_config serialize failed: error={}", e);
+        format!("序列化失败: {}", e)
     })?;
     db.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=?2",
@@ -381,8 +488,29 @@ pub fn set_provider_config(state: State<AppState>, config: ProviderConfig) -> Re
 ///
 /// 用传入的 ProviderConfig 构造 rllm Provider 发起真实 HTTP ping；
 /// api_key/model 为空或 provider 未知时返回错误（已完全移除 CLI 子系统）。
+/// `api_key` 为脱敏占位值时，自动替换为 settings 表中已存储的真实密钥再测试。
 #[tauri::command]
-pub async fn test_provider_connection(config: ProviderConfig) -> Result<String, String> {
+pub async fn test_provider_connection(
+    state: State<'_, AppState>,
+    config: ProviderConfig,
+) -> Result<String, String> {
+    let mut config = config;
+    if is_masked_secret(&config.api_key) {
+        let stored = {
+            let db = state.db.lock().map_err(|e| {
+                log::error!(
+                    "[system] test_provider_connection db lock failed: error={}",
+                    e
+                );
+                e.to_string()
+            })?;
+            load_provider_config(&db)?
+        };
+        if stored.api_key.is_empty() {
+            return Err("请完整填写 API Key 后再测试连接".to_string());
+        }
+        config.api_key = stored.api_key;
+    }
     // api_key + model 必填
     if config.api_key.is_empty() || config.model.is_empty() {
         return Err("请填写 API Key 和模型名称".to_string());
@@ -452,16 +580,9 @@ use crate::adapter::feishu::{FeishuClient, FeishuConfig};
 /// settings 表中存储飞书应用配置的 key（与 tools.rs、loop_runner.rs 保持一致）。
 const FEISHU_CONFIG_KEY: &str = "feishu_app_config";
 
-/// 读取飞书应用配置（供设置页表单回填）。
-///
-/// 返回完整 FeishuConfig（含 app_secret），与 `get_provider_config` 返回 api_key 的模式一致。
+/// 从 settings 表读取飞书配置（内部 loader，返回**未脱敏**的真实值）。
 /// 配置缺失时返回默认空配置（全 None），调用方据此判断"未配置"。
-#[tauri::command]
-pub fn get_feishu_config(state: State<AppState>) -> Result<FeishuConfig, String> {
-    let db = state.db.lock().map_err(|e| {
-        log::error!("[system] get_feishu_config db lock failed: error={}", e);
-        e.to_string()
-    })?;
+fn load_feishu_config(db: &rusqlite::Connection) -> Result<FeishuConfig, String> {
     let json: String = db
         .query_row(
             "SELECT value FROM settings WHERE key=?1",
@@ -472,28 +593,86 @@ pub fn get_feishu_config(state: State<AppState>) -> Result<FeishuConfig, String>
     if json.is_empty() {
         return Ok(FeishuConfig::default());
     }
-    serde_json::from_str(&json).map_err(|e| {
-        log::error!("[system] get_feishu_config parse failed: error={}", e);
+    let mut cfg: FeishuConfig = serde_json::from_str(&json).map_err(|e| {
+        log::error!("[system] load_feishu_config parse failed: error={}", e);
         e.to_string()
-    })
+    })?;
+    // 敏感字段「keyring 优先、settings JSON 明文兜底」只读合并
+    cfg.app_secret =
+        crate::secrets::read_secret_opt(crate::secrets::KEY_FEISHU_APP_SECRET, &cfg.app_secret);
+    cfg.encrypt_key =
+        crate::secrets::read_secret_opt(crate::secrets::KEY_FEISHU_ENCRYPT_KEY, &cfg.encrypt_key);
+    cfg.verification_token = crate::secrets::read_secret_opt(
+        crate::secrets::KEY_FEISHU_VERIFICATION_TOKEN,
+        &cfg.verification_token,
+    );
+    Ok(cfg)
+}
+
+/// 读取飞书应用配置（供设置页表单回填）。
+///
+/// 安全契约：返回的 `app_secret` / `encrypt_key` / `verification_token` 均已脱敏
+/// （`••••` + 后 4 位），与 `get_provider_config` 脱敏回读的模式一致。
+/// 前端保存时若回传掩码占位值，`set_feishu_config` 会自动保留已存储的真实密钥。
+#[tauri::command]
+pub fn get_feishu_config(state: State<AppState>) -> Result<FeishuConfig, String> {
+    let db = state.db.lock().map_err(|e| {
+        log::error!("[system] get_feishu_config db lock failed: error={}", e);
+        e.to_string()
+    })?;
+    let mut cfg = load_feishu_config(&db)?;
+    cfg.app_secret = mask_secret_opt(&cfg.app_secret);
+    cfg.encrypt_key = mask_secret_opt(&cfg.encrypt_key);
+    cfg.verification_token = mask_secret_opt(&cfg.verification_token);
+    Ok(cfg)
 }
 
 /// 保存飞书应用配置到 settings 表。
 ///
 /// 日志仅记录 app_id（脱敏 app_secret），不输出敏感字段。
+/// 密钥保留逻辑：secret 类字段为脱敏占位值（用户未修改仅回填）时，
+/// 恢复为 settings 表中已存储的真实值；无已存储值则落为 None（视为未配置）。
 #[tauri::command]
 pub fn set_feishu_config(state: State<AppState>, config: FeishuConfig) -> Result<(), String> {
     log::info!(
         "[system] set_feishu_config: app_id={}",
         config.app_id.as_deref().unwrap_or("(empty)")
     );
-    let json = serde_json::to_string(&config).map_err(|e| {
-        log::error!("[system] set_feishu_config serialize failed: error={}", e);
-        format!("序列化失败: {}", e)
-    })?;
+    let mut config = config;
     let db = state.db.lock().map_err(|e| {
         log::error!("[system] set_feishu_config db lock failed: error={}", e);
         e.to_string()
+    })?;
+    let has_masked = [
+        &config.app_secret,
+        &config.encrypt_key,
+        &config.verification_token,
+    ]
+    .iter()
+    .any(|f| f.as_ref().is_some_and(|v| is_masked_secret(v)));
+    if has_masked {
+        let stored = load_feishu_config(&db)?;
+        resolve_masked_opt(&mut config.app_secret, stored.app_secret);
+        resolve_masked_opt(&mut config.encrypt_key, stored.encrypt_key);
+        resolve_masked_opt(&mut config.verification_token, stored.verification_token);
+    }
+    // 敏感字段优先写 OS 钥匙串，settings JSON 只留 None；
+    // keyring 不可用时降级为明文存储并记 warn（启动迁移会再尝试搬迁）。
+    store_secret_field(
+        &mut config.app_secret,
+        crate::secrets::KEY_FEISHU_APP_SECRET,
+    );
+    store_secret_field(
+        &mut config.encrypt_key,
+        crate::secrets::KEY_FEISHU_ENCRYPT_KEY,
+    );
+    store_secret_field(
+        &mut config.verification_token,
+        crate::secrets::KEY_FEISHU_VERIFICATION_TOKEN,
+    );
+    let json = serde_json::to_string(&config).map_err(|e| {
+        log::error!("[system] set_feishu_config serialize failed: error={}", e);
+        format!("序列化失败: {}", e)
     })?;
     db.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=?2",
@@ -513,12 +692,39 @@ pub fn set_feishu_config(state: State<AppState>, config: FeishuConfig) -> Result
 /// - 失败：错误信息（如 "invalid app_id or app_secret"、"feishu api error: code=..."）
 ///
 /// 直接调用 FeishuClient::test_connection 静态方法，复用 U3 已实现的连接测试逻辑（DRY）。
+/// secret 类字段为脱敏占位值时，自动替换为 settings 表中已存储的真实密钥再测试。
 #[tauri::command]
-pub async fn test_feishu_connection(config: FeishuConfig) -> Result<String, String> {
+pub async fn test_feishu_connection(
+    state: State<'_, AppState>,
+    config: FeishuConfig,
+) -> Result<String, String> {
     log::info!(
         "[system] test_feishu_connection: app_id={}",
         config.app_id.as_deref().unwrap_or("(empty)")
     );
+    let mut config = config;
+    let has_masked = [
+        &config.app_secret,
+        &config.encrypt_key,
+        &config.verification_token,
+    ]
+    .iter()
+    .any(|f| f.as_ref().is_some_and(|v| is_masked_secret(v)));
+    if has_masked {
+        let stored = {
+            let db = state.db.lock().map_err(|e| {
+                log::error!(
+                    "[system] test_feishu_connection db lock failed: error={}",
+                    e
+                );
+                e.to_string()
+            })?;
+            load_feishu_config(&db)?
+        };
+        resolve_masked_opt(&mut config.app_secret, stored.app_secret);
+        resolve_masked_opt(&mut config.encrypt_key, stored.encrypt_key);
+        resolve_masked_opt(&mut config.verification_token, stored.verification_token);
+    }
     FeishuClient::test_connection(&config).await.map_err(|e| {
         log::error!("[system] test_feishu_connection failed: error={}", e);
         e
@@ -979,6 +1185,96 @@ mod tests {
             rusqlite::params![r.id, r.llm_call_id, r.tool_name, r.success, r.duration_ms, r.tokens_in, r.tokens_out, r.model],
         )
         .unwrap();
+    }
+
+    // ═══════ 密钥脱敏回读（前端零 Key 契约）═══════
+
+    /// 脱敏：常规密钥只暴露后 4 位，且带掩码前缀。
+    #[test]
+    fn test_mask_secret_normal_key() {
+        let masked = mask_secret("sk-abc1234567890wxyz");
+        assert_eq!(masked, "••••wxyz");
+        assert!(!masked.contains("abc123"));
+        assert!(is_masked_secret(&masked));
+    }
+
+    /// 脱敏：短密钥（≤4 字符）不暴露任何字符；空密钥原样返回。
+    #[test]
+    fn test_mask_secret_short_and_empty() {
+        assert_eq!(mask_secret("abcd"), "••••");
+        assert_eq!(mask_secret(""), "");
+        assert!(!is_masked_secret(""));
+    }
+
+    /// 脱敏：真实 API Key（纯 ASCII）不会被误判为掩码。
+    #[test]
+    fn test_is_masked_secret_real_key_not_masked() {
+        assert!(!is_masked_secret("sk-proj-abcdefg"));
+        assert!(!is_masked_secret("•123")); // 单个 • 开头不算掩码
+    }
+
+    /// 保留逻辑：provider 配置保存时，掩码占位值恢复为已存储的真实密钥。
+    #[test]
+    fn test_provider_config_masked_save_retains_stored_key() {
+        let conn = setup_test_db_with_log();
+        // 先存入真实密钥
+        let real = ProviderConfig {
+            provider: "openai".into(),
+            api_key: "sk-real-key-9999".into(),
+            model: "gpt-4o".into(),
+            base_url: String::new(),
+        };
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![PROVIDER_CONFIG_KEY, serde_json::to_string(&real).unwrap()],
+        )
+        .unwrap();
+        // 模拟 get → 前端拿到掩码
+        let mut echoed = load_provider_config(&conn).unwrap();
+        echoed.api_key = mask_secret(&echoed.api_key);
+        assert_eq!(echoed.api_key, "••••9999");
+        // 模拟 set：用户只改了 model，key 字段是掩码 → 应保留真实密钥
+        echoed.model = "gpt-4o-mini".into();
+        assert!(is_masked_secret(&echoed.api_key));
+        let stored = load_provider_config(&conn).unwrap();
+        echoed.api_key = stored.api_key;
+        assert_eq!(echoed.api_key, "sk-real-key-9999");
+        assert_eq!(echoed.model, "gpt-4o-mini");
+    }
+
+    /// 保留逻辑：Option 字段——掩码恢复存储值；无存储值落 None；真实新值不触动。
+    #[test]
+    fn test_resolve_masked_opt() {
+        let mut incoming = Some("••••cret".to_string());
+        resolve_masked_opt(&mut incoming, Some("real-secret".to_string()));
+        assert_eq!(incoming.as_deref(), Some("real-secret"));
+
+        let mut incoming_no_store = Some("••••".to_string());
+        resolve_masked_opt(&mut incoming_no_store, None);
+        assert_eq!(incoming_no_store, None);
+
+        let mut new_value = Some("brand-new-secret".to_string());
+        resolve_masked_opt(&mut new_value, Some("old".to_string()));
+        assert_eq!(new_value.as_deref(), Some("brand-new-secret"));
+
+        let mut none_incoming: Option<String> = None;
+        resolve_masked_opt(&mut none_incoming, Some("old".to_string()));
+        assert_eq!(none_incoming, None);
+    }
+
+    /// loader：配置缺失返回全空默认；JSON 损坏返回 Err。
+    #[test]
+    fn test_load_provider_config_missing_and_corrupt() {
+        let conn = setup_test_db_with_log();
+        let empty = load_provider_config(&conn).unwrap();
+        assert!(empty.provider.is_empty() && empty.api_key.is_empty());
+
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, 'not-json')",
+            rusqlite::params![PROVIDER_CONFIG_KEY],
+        )
+        .unwrap();
+        assert!(load_provider_config(&conn).is_err());
     }
 
     /// Happy path：default_pricing 应包含 5 个主流模型且单价为正数。

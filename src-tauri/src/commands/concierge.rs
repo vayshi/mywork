@@ -9,7 +9,7 @@
 use crate::commands::{new_id, now_str, Project};
 use crate::db::AppState;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Manager, State};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ConciergePlan {
@@ -206,13 +206,29 @@ pub fn create_project_from_plan_impl(
     })
 }
 
+/// 把计划落库为真实项目/任务；支持部分采纳（selected）。
+///
+/// 落库是同步多表批量写入（projects/phases/mains/subs + activity_log），
+/// 用 `spawn_blocking` 放到 blocking 线程池，避免占用 tokio worker 线程并
+/// 长时间持有全局 DB 互斥锁。与 knowledge.rs `rebuild_kb_index` 同一模式。
 #[tauri::command]
 pub async fn create_project_from_plan(
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
     plan: ConciergePlan,
     selected: Option<PlanSelection>,
 ) -> Result<Project, String> {
-    create_project_from_plan_impl(&state, plan, selected)
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        create_project_from_plan_impl(state.inner(), plan, selected)
+    })
+    .await
+    .map_err(|e| {
+        log::error!(
+            "[concierge] create_project_from_plan spawn_blocking join failed: error={}",
+            e
+        );
+        format!("create_project_from_plan join failed: {e}")
+    })?
 }
 
 #[cfg(test)]
@@ -237,6 +253,8 @@ mod tests {
                 crate::adapter::feishu::FeishuClient::new().unwrap(),
             )),
             knowledge: crate::db::mock_knowledge(),
+            agent_cancel: Arc::new(AtomicBool::new(false)),
+            agent_inbox: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         }
     }
 

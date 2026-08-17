@@ -24,6 +24,31 @@ use std::sync::Arc;
 /// settings 表中存储飞书应用配置的 key（与 commands/system.rs、loop_runner.rs 保持一致）。
 const FEISHU_CONFIG_KEY: &str = "feishu_app_config";
 
+/// 工具规格宏：收敛 `ToolSpec { name/description/parameters/capability }` 的重复模板。
+///
+/// 用法：
+/// ```ignore
+/// tool_spec!(
+///     "search_kb",                 // $name: &str
+///     capability::CHAT,            // $cap: &str 常量
+///     "搜索本地知识库",            // $desc: &str
+///     {                            // $params: JSON 字面量（token tree，原样交给 serde_json::json!）
+///         "type": "object",
+///         "properties": { ... }
+///     }
+/// )
+/// ```
+macro_rules! tool_spec {
+    ($name:expr, $cap:expr, $desc:expr, $params:tt) => {
+        ToolSpec {
+            name: $name.to_string(),
+            capability: $cap.to_string(),
+            description: $desc.to_string(),
+            parameters: serde_json::json!($params),
+        }
+    };
+}
+
 /// 工具返回的统一结构。
 #[derive(Serialize)]
 struct ToolResult<T: Serialize> {
@@ -39,12 +64,11 @@ struct ToolResult<T: Serialize> {
 /// 2. `loop_runner` 在释放 `mcp_manager` 锁后可直接调用，避免 `std::sync::MutexGuard` 跨 await
 pub fn builtin_tools() -> Vec<ToolSpec> {
     vec![
-        ToolSpec {
-            name: "search_kb".into(),
-            capability: capability::CHAT.into(),
-            description: "搜索本地知识库（FTS5 全文检索，覆盖项目/任务/技能/学习/决策/策略）"
-                .into(),
-            parameters: serde_json::json!({
+        tool_spec!(
+            "search_kb",
+            capability::CHAT,
+            "搜索本地知识库（统一检索入口，FTS5 全文检索，覆盖项目/任务/技能/学习/决策/策略及 Markdown 笔记）",
+            {
                 "type": "object",
                 "properties": {
                     "query": {
@@ -58,13 +82,13 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["query"]
-            }),
-        },
-        ToolSpec {
-            name: "list_projects".into(),
-            capability: capability::CHAT.into(),
-            description: "列出所有项目（按创建时间倒序）".into(),
-            parameters: serde_json::json!({
+            }
+        ),
+        tool_spec!(
+            "list_projects",
+            capability::CHAT,
+            "列出所有项目（按创建时间倒序）",
+            {
                 "type": "object",
                 "properties": {
                     "limit": {
@@ -73,13 +97,13 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                         "default": 20
                     }
                 }
-            }),
-        },
-        ToolSpec {
-            name: "list_skills".into(),
-            capability: capability::CHAT.into(),
-            description: "列出所有技能（按分类分组）".into(),
-            parameters: serde_json::json!({
+            }
+        ),
+        tool_spec!(
+            "list_skills",
+            capability::CHAT,
+            "列出所有技能（按分类分组）",
+            {
                 "type": "object",
                 "properties": {
                     "category": {
@@ -87,13 +111,13 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                         "description": "按分类过滤（可选，留空返回全部）"
                     }
                 }
-            }),
-        },
-        ToolSpec {
-            name: "list_tasks".into(),
-            capability: capability::CHAT.into(),
-            description: "列出项目的任务列表（含子任务）".into(),
-            parameters: serde_json::json!({
+            }
+        ),
+        tool_spec!(
+            "list_tasks",
+            capability::CHAT,
+            "列出项目的任务列表（含子任务）",
+            {
                 "type": "object",
                 "properties": {
                     "project_id": {
@@ -102,13 +126,13 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["project_id"]
-            }),
-        },
-        ToolSpec {
-            name: "list_recent_decisions".into(),
-            capability: capability::CHAT.into(),
-            description: "列出最近的决策记录（按创建时间倒序）".into(),
-            parameters: serde_json::json!({
+            }
+        ),
+        tool_spec!(
+            "list_recent_decisions",
+            capability::CHAT,
+            "列出最近的决策记录（按创建时间倒序）",
+            {
                 "type": "object",
                 "properties": {
                     "limit": {
@@ -117,16 +141,15 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                         "default": 10
                     }
                 }
-            }),
-        },
-        // ── T4 (A/B 档)：本地 Markdown 知识库笔记工具（与 legacy search_kb 业务库并列）──
-        ToolSpec {
-            name: "search_kb_notes".into(),
-            capability: capability::RESEARCH.into(),
-            description: "搜索本地 Markdown 知识库笔记（flowix CJK bigram 倒排索引，中文效果好）。\
-                          与 search_kb（业务表 FTS5）是两套独立系统，本工具只搜 Markdown 笔记真源。"
-                .into(),
-            parameters: serde_json::json!({
+            }
+        ),
+        // ── T4 (A/B 档)：本地 Markdown 知识库笔记工具（与 search_kb 共享统一检索入口，专注笔记真源）──
+        tool_spec!(
+            "search_kb_notes",
+            capability::RESEARCH,
+            "搜索本地 Markdown 知识库笔记（flowix CJK bigram 倒排索引，中文效果好）。\
+                          与 search_kb（统一检索入口）共享索引，本工具专注 Markdown 笔记真源、中文检索更准。",
+            {
                 "type": "object",
                 "properties": {
                     "query": {
@@ -140,14 +163,13 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["query"]
-            }),
-        },
-        ToolSpec {
-            name: "read_kb_note".into(),
-            capability: capability::RESEARCH.into(),
-            description: "读取一篇知识库笔记的完整 Markdown（含 frontmatter `key` 主键）。参数为笔记 id。"
-                .into(),
-            parameters: serde_json::json!({
+            }
+        ),
+        tool_spec!(
+            "read_kb_note",
+            capability::RESEARCH,
+            "读取一篇知识库笔记的完整 Markdown（含 frontmatter `key` 主键）。参数为笔记 id。",
+            {
                 "type": "object",
                 "properties": {
                     "id": {
@@ -156,13 +178,13 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["id"]
-            }),
-        },
-        ToolSpec {
-            name: "list_kb_notes".into(),
-            capability: capability::RESEARCH.into(),
-            description: "列出本地知识库笔记（默认笔记本）。可按关键字过滤标题/摘要/标签。".into(),
-            parameters: serde_json::json!({
+            }
+        ),
+        tool_spec!(
+            "list_kb_notes",
+            capability::RESEARCH,
+            "列出本地知识库笔记（默认笔记本）。可按关键字过滤标题/摘要/标签。",
+            {
                 "type": "object",
                 "properties": {
                     "filter": {
@@ -170,16 +192,15 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                         "description": "可选模糊关键字，匹配标题（去 .md）、摘要或任一标签"
                     }
                 }
-            }),
-        },
-        ToolSpec {
-            name: "create_kb_note".into(),
+            }
+        ),
+        tool_spec!(
+            "create_kb_note",
             // M4 修正：新建笔记是 append-only 最低风险操作（T4 文档 §10 第一批必做），
             // 不应归 DESTRUCTIVE——否则默认场景（无破坏性关键词）下 agent 无法新建笔记。
-            capability: capability::RESEARCH.into(),
-            description: "新建一篇知识库笔记（append-only，最低风险）。body 可含 Markdown，可选 title/tags。"
-                .into(),
-            parameters: serde_json::json!({
+            capability::RESEARCH,
+            "新建一篇知识库笔记（append-only，最低风险）。body 可含 Markdown，可选 title/tags。",
+            {
                 "type": "object",
                 "properties": {
                     "body": {
@@ -197,16 +218,15 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["body"]
-            }),
-        },
-        ToolSpec {
-            name: "edit_kb_note".into(),
-            capability: capability::DESTRUCTIVE.into(),
-            description: "精确串替换修改笔记（类 Claude Code Edit），基于 edit_memo_exact。\
+            }
+        ),
+        tool_spec!(
+            "edit_kb_note",
+            capability::DESTRUCTIVE,
+            "精确串替换修改笔记（类 Claude Code Edit），基于 edit_memo_exact。\
                           修改前务必先 read_kb_note 拿到真实 id 与最新正文。old_text 0 次/>1 次匹配会报错。\
-                          dry_run=true 仅预检不落盘。"
-                .into(),
-            parameters: serde_json::json!({
+                          dry_run=true 仅预检不落盘。",
+            {
                 "type": "object",
                 "properties": {
                     "id": {
@@ -228,16 +248,15 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["id", "old_text", "new_text"]
-            }),
-        },
+            }
+        ),
         // ── T4 (C 档)：破坏性 / 批量 KB 工具 ──
-        ToolSpec {
-            name: "delete_kb_note".into(),
-            capability: capability::DESTRUCTIVE.into(),
-            description: "删除一篇知识库笔记（破坏性、不可逆）。必须带 confirm:true 才会真正删除；\
-                          调用前务必先 read_kb_note 确认目标（id 或 filename 均可）。"
-                .into(),
-            parameters: serde_json::json!({
+        tool_spec!(
+            "delete_kb_note",
+            capability::DESTRUCTIVE,
+            "删除一篇知识库笔记（破坏性、不可逆）。必须带 confirm:true 才会真正删除；\
+                          调用前务必先 read_kb_note 确认目标（id 或 filename 均可）。",
+            {
                 "type": "object",
                 "properties": {
                     "id": {
@@ -251,15 +270,14 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["id"]
-            }),
-        },
-        ToolSpec {
-            name: "rename_kb_note".into(),
-            capability: capability::DESTRUCTIVE.into(),
-            description: "重命名一篇知识库笔记（改标题 → 改 .md 文件名，id 不变、引用不断）。\
-                          调用前务必先 read_kb_note 确认目标。"
-                .into(),
-            parameters: serde_json::json!({
+            }
+        ),
+        tool_spec!(
+            "rename_kb_note",
+            capability::DESTRUCTIVE,
+            "重命名一篇知识库笔记（改标题 → 改 .md 文件名，id 不变、引用不断）。\
+                          调用前务必先 read_kb_note 确认目标。",
+            {
                 "type": "object",
                 "properties": {
                     "id": {
@@ -272,15 +290,14 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["id", "new_title"]
-            }),
-        },
-        ToolSpec {
-            name: "rename_kb_tag".into(),
-            capability: capability::DESTRUCTIVE.into(),
-            description: "按路径式 tag（如 旅行/泰国）整棵子树批量重命名。\
-                          务必先 dry_run:true 预览将被改写的笔记清单与 tag 映射，确认无误后再 dry_run:false 提交。"
-                .into(),
-            parameters: serde_json::json!({
+            }
+        ),
+        tool_spec!(
+            "rename_kb_tag",
+            capability::DESTRUCTIVE,
+            "按路径式 tag（如 旅行/泰国）整棵子树批量重命名。\
+                          务必先 dry_run:true 预览将被改写的笔记清单与 tag 映射，确认无误后再 dry_run:false 提交。",
+            {
                 "type": "object",
                 "properties": {
                     "old_tag": {
@@ -298,8 +315,8 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["old_tag", "new_tag"]
-            }),
-        },
+            }
+        ),
     ]
 }
 
@@ -314,12 +331,11 @@ pub fn builtin_tools() -> Vec<ToolSpec> {
 /// - `feishu_read_doc`：读取飞书文档原始内容
 fn feishu_tools() -> Vec<ToolSpec> {
     vec![
-        ToolSpec {
-            name: "feishu_send_message".into(),
-            capability: capability::COMMUNICATION.into(),
-            description: "通过飞书机器人发送消息到指定接收者（用户 open_id / 群 chat_id / 部门 department_id）"
-                .into(),
-            parameters: serde_json::json!({
+        tool_spec!(
+            "feishu_send_message",
+            capability::COMMUNICATION,
+            "通过飞书机器人发送消息到指定接收者（用户 open_id / 群 chat_id / 部门 department_id）",
+            {
                 "type": "object",
                 "properties": {
                     "receive_id_type": {
@@ -340,13 +356,13 @@ fn feishu_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["receive_id_type", "receive_id", "msg_type", "content"]
-            }),
-        },
-        ToolSpec {
-            name: "feishu_list_approvals".into(),
-            capability: capability::COMMUNICATION.into(),
-            description: "查询指定用户的飞书审批实例列表（按创建时间倒序）".into(),
-            parameters: serde_json::json!({
+            }
+        ),
+        tool_spec!(
+            "feishu_list_approvals",
+            capability::COMMUNICATION,
+            "查询指定用户的飞书审批实例列表（按创建时间倒序）",
+            {
                 "type": "object",
                 "properties": {
                     "user_id": {
@@ -360,13 +376,13 @@ fn feishu_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["user_id"]
-            }),
-        },
-        ToolSpec {
-            name: "feishu_read_doc".into(),
-            capability: capability::COMMUNICATION.into(),
-            description: "读取飞书文档的原始纯文本内容（需文档已授权给应用）".into(),
-            parameters: serde_json::json!({
+            }
+        ),
+        tool_spec!(
+            "feishu_read_doc",
+            capability::COMMUNICATION,
+            "读取飞书文档的原始纯文本内容（需文档已授权给应用）",
+            {
                 "type": "object",
                 "properties": {
                     "doc_token": {
@@ -375,8 +391,8 @@ fn feishu_tools() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["doc_token"]
-            }),
-        },
+            }
+        ),
     ]
 }
 
@@ -602,7 +618,7 @@ fn dispatch_search_kb(state: &AppState, args: serde_json::Value) -> Result<Strin
     .map_err(|e| format!("serialize failed: {}", e))
 }
 
-/// 执行 search_kb_notes 工具调用（Markdown 笔记搜索，区别于 legacy search_kb 业务库）。
+/// 执行 search_kb_notes 工具调用（Markdown 笔记搜索，与 search_kb 共享统一检索入口）。
 fn dispatch_search_kb_notes(state: &AppState, args: serde_json::Value) -> Result<String, String> {
     let query = args
         .get("query")
@@ -955,10 +971,20 @@ pub(crate) fn read_feishu_config(state: &AppState) -> Result<FeishuConfig, Strin
     if json.is_empty() {
         return Ok(FeishuConfig::default());
     }
-    serde_json::from_str(&json).map_err(|e| {
+    let mut cfg: FeishuConfig = serde_json::from_str(&json).map_err(|e| {
         log::error!("[agent] read_feishu_config parse failed: error={}", e);
         e.to_string()
-    })
+    })?;
+    // keyring 优先、settings JSON 明文兜底（与 commands::system 的 loader 语义一致）
+    cfg.app_secret =
+        crate::secrets::read_secret_opt(crate::secrets::KEY_FEISHU_APP_SECRET, &cfg.app_secret);
+    cfg.encrypt_key =
+        crate::secrets::read_secret_opt(crate::secrets::KEY_FEISHU_ENCRYPT_KEY, &cfg.encrypt_key);
+    cfg.verification_token = crate::secrets::read_secret_opt(
+        crate::secrets::KEY_FEISHU_VERIFICATION_TOKEN,
+        &cfg.verification_token,
+    );
+    Ok(cfg)
 }
 
 /// 检查飞书配置是否有效，无效则返回 "feishu not configured" 错误。
@@ -1099,6 +1125,8 @@ mod tests {
                 crate::adapter::feishu::FeishuClient::new().unwrap(),
             )),
             knowledge: crate::db::mock_knowledge(),
+            agent_cancel: Arc::new(AtomicBool::new(false)),
+            agent_inbox: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         }
     }
 
@@ -1256,7 +1284,7 @@ mod tests {
         assert!(tools.iter().any(|t| t.name == "list_skills"));
         assert!(tools.iter().any(|t| t.name == "list_tasks"));
         assert!(tools.iter().any(|t| t.name == "list_recent_decisions"));
-        // T4 新增 Markdown 知识库工具（kb_ 前缀，区别于 legacy search_kb）
+        // T4 新增 Markdown 知识库工具（kb_ 前缀，与 search_kb 共享统一检索入口）
         assert!(tools.iter().any(|t| t.name == "search_kb_notes"));
         assert!(tools.iter().any(|t| t.name == "read_kb_note"));
         assert!(tools.iter().any(|t| t.name == "list_kb_notes"));
@@ -1877,6 +1905,10 @@ mod tests {
                 crate::adapter::feishu::FeishuClient::new().unwrap(),
             )),
             knowledge: std::sync::Arc::new(std::sync::RwLock::new(mf)),
+            agent_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            agent_inbox: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::VecDeque::new(),
+            )),
         };
         (temp, state)
     }
@@ -2185,11 +2217,12 @@ mod tests {
         assert!(!body2.contains("#旅行/泰国"));
     }
 
-    /// 回归：legacy `search_kb`（业务表 FTS5）与 `search_kb_notes`（Markdown 真源）是两套独立系统。
-    /// 实证 (1) legacy search_kb 命中业务库条目；(2) legacy search_kb 检索不到 Markdown 笔记；
-    /// (3) 同一 Markdown 笔记可由 search_kb_notes 命中。证明 T4 改动未让 dispatch 串台。
+    /// 回归：`search_kb`（统一检索入口）在重建 kb_fts 后，应同时命中业务库条目与
+    /// Markdown 笔记（T4 统一检索），而 `search_kb_notes` 仍专注 Markdown 笔记真源。
+    /// 实证 (1) search_kb 命中业务库条目；(2) 重建索引后 search_kb 命中同篇 Markdown 笔记
+    /// （source_type=note_file）；(3) search_kb_notes 亦能命中该笔记。
     #[tokio::test]
-    async fn test_dispatch_legacy_search_kb_isolated_from_markdown_notes() {
+    async fn test_dispatch_search_kb_unified_includes_markdown_notes() {
         let (temp, state) = kb_enabled_state();
         let _ = &temp;
         // 1) 业务库 kb_fts 注入一条可检索条目（独有 ascii 词 zzz）
@@ -2212,7 +2245,7 @@ mod tests {
         .unwrap()
         .id;
 
-        // 3) legacy search_kb 查业务库词 → 命中业务条目，且不应检索到 Markdown 笔记
+        // 3) search_kb 查业务库词 → 命中业务条目（重建前）
         let biz = ToolCall {
             id: "b".into(),
             name: "search_kb".into(),
@@ -2225,16 +2258,32 @@ mod tests {
         assert!(
             hits.iter()
                 .any(|h| h["source_id"].as_str() == Some("p-reg")),
-            "legacy search_kb 应命中业务库条目"
-        );
-        assert!(
-            !hits
-                .iter()
-                .any(|h| h["source_id"].as_str() == Some(md_id.as_str())),
-            "legacy search_kb 不应返回 Markdown 笔记（两套系统独立）"
+            "search_kb 应命中业务库条目"
         );
 
-        // 4) 同一独有词用 search_kb_notes（新系统）应能命中该 Markdown 笔记
+        // 4) 重建 kb_fts，使 Markdown 笔记纳入统一检索入口
+        crate::commands::knowledge::rebuild_kb_index_impl(&state).unwrap();
+
+        // 5) 重建后 search_kb 查笔记词 → 应命中该 Markdown 笔记（统一检索）
+        let note_q = ToolCall {
+            id: "n".into(),
+            name: "search_kb".into(),
+            arguments: r#"{"query":"鲲鹏专属"}"#.into(),
+        };
+        let rn = dispatch(&state, &note_q).await.unwrap();
+        let vn: serde_json::Value = serde_json::from_str(&rn).unwrap();
+        assert_eq!(vn["success"], true);
+        let hitsn = vn["data"].as_array().unwrap();
+        assert!(
+            hitsn.iter().any(|h| {
+                h["source_type"].as_str() == Some("note_file")
+                    && h["title"].as_str() == Some("MD回归")
+            }),
+            "search_kb 重建后应命中 Markdown 笔记（统一检索），命中：{:?}",
+            hitsn
+        );
+
+        // 6) search_kb_notes 查笔记词 → 仍能命中该 Markdown 笔记（专注笔记真源）
         let md = ToolCall {
             id: "m".into(),
             name: "search_kb_notes".into(),

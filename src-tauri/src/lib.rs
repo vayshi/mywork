@@ -5,6 +5,7 @@ mod db;
 mod fs;
 mod knowledge_core;
 mod logger;
+mod secrets;
 mod wiki;
 
 use db::AppState;
@@ -66,6 +67,9 @@ pub fn run() {
                 msg
             })?;
             log::info!("[boot] database initialized");
+
+            // 存量明文密钥 → OS 钥匙串的一次性迁移（幂等；keyring 不可用时保留明文重试）。
+            secrets::migrate_legacy_secrets(&conn);
 
             let sentinel_on = conn
                 .query_row(

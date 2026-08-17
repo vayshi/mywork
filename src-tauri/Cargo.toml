@@ -38,6 +38,10 @@ flowix-core = { path = "flowix-core" }
 # T2：统一 LLM 适配层，替换自研 adapter/http.rs。rllm 抹平各后端协议差异。
 rllm = "1.1"
 
+# 密钥存储：OS 钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service）。
+# API Key / app_secret 不再明文落 SQLite；keyring 不可用时降级回 settings 明文并记 warn。
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent"] }
+
 [dev-dependencies]
 tempfile = "3"
 
