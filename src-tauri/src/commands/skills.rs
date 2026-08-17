@@ -1437,13 +1437,15 @@ pub fn delete_sop(state: State<AppState>, id: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 从 Skill 文件内容通过 AI 逆向拆解生成 SOP。
-/// 读取 skill 文件 → 调用 AI → 解析标题与正文 → 创建 SOP 并返回。
+/// 从 Skill 文件内容通过模板转换生成 SOP（不依赖 AI，确定性输出）。
+/// 读取 skill 文件 → 模板拆解 → 创建 SOP 并返回。
 #[tauri::command]
-pub async fn generate_sop_from_skill(
-    state: State<'_, AppState>,
-    skill_id: String,
-) -> Result<Sop, String> {
+pub fn generate_sop_from_skill(state: State<AppState>, skill_id: String) -> Result<Sop, String> {
+    generate_sop_from_skill_impl(&state, &skill_id)
+}
+
+/// generate_sop_from_skill 的可测核心：独立于 Tauri State，供命令与测试共用。
+pub fn generate_sop_from_skill_impl(state: &AppState, skill_id: &str) -> Result<Sop, String> {
     log::info!("[sops] generate_sop_from_skill: skill_id={}", skill_id);
 
     // 读取 skill 元数据与文件路径
@@ -1477,7 +1479,7 @@ pub async fn generate_sop_from_skill(
     };
 
     // 校验文件路径在允许根目录内，并读取内容
-    let allowed_roots = crate::fs::get_allowed_roots(&state).map_err(|e| {
+    let allowed_roots = crate::fs::get_allowed_roots(state).map_err(|e| {
         log::error!(
             "[sops] generate_sop_from_skill get_allowed_roots failed: error={}",
             e
@@ -1504,35 +1506,8 @@ pub async fn generate_sop_from_skill(
         return Err("Skill 文件内容为空，无法生成 SOP".to_string());
     }
 
-    // 检查 HTTP Provider 是否配置
-    if crate::agent::read_http_config(&state).is_none() {
-        log::warn!("[sops] generate_sop_from_skill: no HTTP provider configured");
-        return Err("未配置 AI Provider，请在设置中配置 HTTP Provider".to_string());
-    }
-
-    let prompt = format!(
-        "下面是一份 Skill 文档。请将其逆向拆解为一份标准 SOP（标准作业程序），输出为 Markdown 格式。\n\
-         要求：\n\
-         1. 第一行必须是一级标题 `# SOP 标题`，标题应概括该 Skill 的操作目标。\n\
-         2. 正文拆分为清晰的执行步骤，每步包含：操作动作、预期结果、注意事项（可选）。\n\
-         3. 语言与原文保持一致。\n\
-         4. 仅输出 Markdown，不要任何解释。\n\n\
-         Skill 文档内容：\n---\n{}\n---",
-        content
-    );
-
-    let raw = call_ai_text(&state, &prompt, None, None)
-        .await
-        .map_err(|e| {
-            log::error!(
-                "[sops] generate_sop_from_skill AI failed: skill_id={} error={}",
-                skill_id,
-                e
-            );
-            format!("AI 生成失败: {}", e)
-        })?;
-
-    let (title, sop_content) = parse_sop_markdown(&raw, &skill_title);
+    // 模板转换生成 SOP（确定性，无 AI 依赖）
+    let (title, sop_content) = build_sop_from_skill(&skill_title, &content);
 
     // 落库
     let db = state.db.lock().map_err(|e| {
@@ -1553,7 +1528,7 @@ pub async fn generate_sop_from_skill(
     let now = now_str();
     db.execute(
         "INSERT INTO sops (id, skill_id, title, content, source, sort_order, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        rusqlite::params![id, Some(skill_id.clone()), title, sop_content, "ai_decomposed", sort_order, now, now],
+        rusqlite::params![id, Some(skill_id.to_string()), title, sop_content, "template", sort_order, now, now],
     )
     .map_err(|e| {
         log::error!("[sops] generate_sop_from_skill insert failed: error={}", e);
@@ -1567,43 +1542,121 @@ pub async fn generate_sop_from_skill(
     );
     Ok(Sop {
         id,
-        skill_id: Some(skill_id),
+        skill_id: Some(skill_id.to_string()),
         title,
         content: sop_content,
-        source: "ai_decomposed".to_string(),
+        source: "template".to_string(),
         sort_order,
         created_at: now.clone(),
         updated_at: now,
     })
 }
 
-/// 解析 AI 返回的 Markdown：第一行 `# 标题` 作为标题，其余作为正文。
-/// 若未检测到标题，则回退为 skill_title + " 操作手册"。
-fn parse_sop_markdown(raw: &str, skill_title: &str) -> (String, String) {
-    let lines: Vec<&str> = raw.lines().collect();
-    let mut title = format!("{} 操作手册", skill_title);
-    let mut content_lines: Vec<&str> = Vec::new();
-    let mut found_title = false;
+/// 从 SKILL.md 内容确定性生成 SOP（模板转换，替代 AI 拆解）。
+///
+/// 输入遵循 DeepTutor 规范（frontmatter + Markdown 章节），输出固定模板：
+/// - `## 目标`：frontmatter description → excerpt → soul → 正文首段
+/// - `## 适用范围`：frontmatter capabilities + allowed_tools
+/// - `## 执行步骤`：标题命中步骤关键词的正文章节（`##` 降级为 `###`）
+/// - `## 注意事项`：标题命中注意关键词的正文章节
+/// - `## 详细说明`：其余章节原文保留（信息零丢失）
+///
+/// 空槽位整段省略。返回 (sop_title, sop_markdown)。
+fn build_sop_from_skill(skill_title: &str, content: &str) -> (String, String) {
+    /// 步骤类章节标题关键词（小写包含匹配）。
+    const STEP_HINTS: &[&str] = &[
+        "步骤", "流程", "如何", "使用", "操作", "step", "how", "usage", "workflow",
+    ];
+    /// 注意事项类章节标题关键词。
+    const CAUTION_HINTS: &[&str] = &["注意", "警告", "风险", "禁", "caution", "warning"];
 
-    for (i, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if !found_title && trimmed.starts_with('#') {
-            // 取第一个 # 标题
-            let t = trimmed.trim_start_matches('#').trim();
-            if !t.is_empty() {
-                title = t.to_string();
-                found_title = true;
-                continue;
-            }
+    // 1. 分离 frontmatter 与正文
+    let (fm_json, body) = crate::fs::parse_frontmatter_internal(content);
+    let fm: serde_json::Value = serde_json::from_str(&fm_json).unwrap_or(serde_json::Value::Null);
+
+    // 2. frontmatter 槽位：目标（description → excerpt → soul）
+    let goal = ["description", "excerpt", "soul"]
+        .iter()
+        .find_map(|k| fm.get(*k).and_then(extract_frontmatter_string));
+    let capabilities = fm
+        .get("capabilities")
+        .and_then(extract_frontmatter_string_array);
+    let allowed_tools = fm
+        .get("allowed_tools")
+        .and_then(extract_frontmatter_string_array);
+
+    // 3. 正文按 `## ` 切分章节；`# ` 一级标题跳过（SOP 有自己的标题）
+    let mut preamble_lines: Vec<&str> = Vec::new();
+    let mut sections: Vec<(String, Vec<&str>)> = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("## ") {
+            sections.push((rest.trim().to_string(), Vec::new()));
+        } else if trimmed.strip_prefix("# ").is_some() {
+            continue; // 一级标题为 skill 自身标题，跳过（### 等更深标题保留为章节内容）
+        } else if let Some(last) = sections.last_mut() {
+            last.1.push(line);
+        } else {
+            preamble_lines.push(line);
         }
-        if i == 0 && !found_title {
-            // 第一行不是标题，保留它作为正文开头
-        }
-        content_lines.push(line);
     }
 
-    let content = content_lines.join("\n").trim().to_string();
-    (title, content)
+    // 4. 章节分类：步骤 / 注意 / 其余
+    let mut step_secs: Vec<String> = Vec::new();
+    let mut caution_secs: Vec<String> = Vec::new();
+    let mut other_secs: Vec<String> = Vec::new();
+    for (title, lines) in &sections {
+        let lower = title.to_lowercase();
+        let rendered = if lines.is_empty() {
+            format!("### {}", title)
+        } else {
+            // trim：去除章节首尾空行，保证 `### 标题\n正文` 紧凑格式
+            format!("### {}\n{}", title, lines.join("\n").trim())
+        };
+        if STEP_HINTS.iter().any(|h| lower.contains(h)) {
+            step_secs.push(rendered);
+        } else if CAUTION_HINTS.iter().any(|h| lower.contains(h)) {
+            caution_secs.push(rendered);
+        } else {
+            other_secs.push(rendered);
+        }
+    }
+
+    // 5. 目标降级链兜底：frontmatter 缺失时取 preamble 首个非空段
+    let goal = goal.or_else(|| {
+        preamble_lines
+            .iter()
+            .map(|l| l.trim())
+            .find(|l| !l.is_empty())
+            .map(|l| l.to_string())
+    });
+
+    // 6. 组装 SOP（空槽位省略）
+    let sop_title = format!("{} 操作手册", skill_title);
+    let mut out = String::new();
+    out.push_str(&format!("# {}\n", sop_title));
+    if let Some(g) = &goal {
+        out.push_str(&format!("\n## 目标\n\n{}\n", g));
+    }
+    if capabilities.is_some() || allowed_tools.is_some() {
+        out.push_str("\n## 适用范围\n");
+        if let Some(caps) = &capabilities {
+            out.push_str(&format!("\n- 能力：{}\n", caps.join("、")));
+        }
+        if let Some(tools) = &allowed_tools {
+            out.push_str(&format!("\n- 工具：{}\n", tools.join("、")));
+        }
+    }
+    if !step_secs.is_empty() {
+        out.push_str(&format!("\n## 执行步骤\n\n{}\n", step_secs.join("\n\n")));
+    }
+    if !caution_secs.is_empty() {
+        out.push_str(&format!("\n## 注意事项\n\n{}\n", caution_secs.join("\n\n")));
+    }
+    if !other_secs.is_empty() {
+        out.push_str(&format!("\n## 详细说明\n\n{}\n", other_secs.join("\n\n")));
+    }
+    (sop_title, out.trim().to_string())
 }
 
 // ═══════ Tests ═══════
@@ -1783,5 +1836,269 @@ mod tests {
             parsed.allowed_tools,
             Some(vec!["search_kb_notes".to_string()])
         );
+    }
+
+    /// SOP 模板：完整 frontmatter + 三类章节 → 全槽位输出，章节正确分类
+    #[test]
+    fn test_build_sop_from_skill_full_structure() {
+        let content = "---\n\
+            title: Research Assistant\n\
+            description: 帮助用户完成文献调研\n\
+            capabilities: [chat, research]\n\
+            allowed_tools: [search_kb, read_file]\n\
+            ---\n\
+            # Research Assistant\n\n\
+            ## 使用步骤\n\n1. 确定主题\n2. 检索文献\n\n\
+            ## 注意事项\n\n引用需标注来源\n\n\
+            ## 背景\n\n本技能面向科研场景";
+        let (title, sop) = build_sop_from_skill("Research Assistant", content);
+        assert_eq!(title, "Research Assistant 操作手册");
+        assert!(sop.starts_with("# Research Assistant 操作手册\n"));
+        // 目标取 description
+        assert!(sop.contains("## 目标\n\n帮助用户完成文献调研"));
+        // 适用范围含能力与工具
+        assert!(sop.contains("## 适用范围"));
+        assert!(sop.contains("- 能力：chat、research"));
+        assert!(sop.contains("- 工具：search_kb、read_file"));
+        // 步骤章节降级为 ### 并落入执行步骤
+        assert!(sop.contains("## 执行步骤\n\n### 使用步骤\n1. 确定主题"));
+        // 注意章节
+        assert!(sop.contains("## 注意事项\n\n### 注意事项\n引用需标注来源"));
+        // 其余章节保留在详细说明
+        assert!(sop.contains("## 详细说明\n\n### 背景\n本技能面向科研场景"));
+    }
+
+    /// SOP 模板：frontmatter 目标字段缺失 → 降级取正文 preamble 首个非空段
+    #[test]
+    fn test_build_sop_from_skill_goal_fallback_to_preamble() {
+        let content = "---\ntitle: Plain\n---\n\n这是正文首段，将作为目标。\n\n## 步骤\n\n做一件事";
+        let (_, sop) = build_sop_from_skill("Plain", content);
+        assert!(sop.contains("## 目标\n\n这是正文首段，将作为目标。"));
+        assert!(sop.contains("## 执行步骤"));
+    }
+
+    /// SOP 模板：英文标题命中关键词 → step/how 归步骤、warning 归注意事项
+    #[test]
+    fn test_build_sop_from_skill_english_section_hints() {
+        let content = "Intro line.\n\n## How to Use\n\nRun it.\n\n## Warning\n\nBe careful.";
+        let (_, sop) = build_sop_from_skill("Tool", content);
+        // "how" 命中步骤（小写包含匹配）
+        assert!(sop.contains("### How to Use"));
+        let step_pos = sop.find("## 执行步骤").expect("steps section");
+        let caution_pos = sop.find("## 注意事项").expect("caution section");
+        assert!(step_pos < caution_pos, "步骤应在注意事项之前");
+        assert!(sop.contains("### Warning\nBe careful."));
+    }
+
+    /// SOP 模板：纯文本无章节 → 仅目标，无执行步骤/注意事项/详细说明
+    #[test]
+    fn test_build_sop_from_skill_plain_text_only() {
+        let content = "只有一段描述文字，没有任何章节结构。";
+        let (title, sop) = build_sop_from_skill("Simple", content);
+        assert_eq!(title, "Simple 操作手册");
+        assert!(sop.contains("## 目标\n\n只有一段描述文字"));
+        assert!(!sop.contains("## 执行步骤"));
+        assert!(!sop.contains("## 注意事项"));
+        assert!(!sop.contains("## 详细说明"));
+        assert!(!sop.contains("## 适用范围"));
+    }
+
+    /// SOP 模板：空内容章节（仅标题无正文）→ 标题保留为 ### 行
+    #[test]
+    fn test_build_sop_from_skill_empty_section_keeps_title() {
+        let content = "描述。\n\n## 操作流程\n\n正文后置空标题：\n\n## 售后";
+        let (_, sop) = build_sop_from_skill("S", content);
+        // "售后" 不命中任何关键词 → 详细说明；空章节仅保留标题行
+        assert!(sop.contains("### 售后"));
+        assert!(sop.contains("### 操作流程"));
+    }
+
+    // ═══════ generate_sop_from_skill_impl 功能测试（完整链路） ═══════
+
+    use crate::db::{init_database, AppState};
+    use rusqlite::Connection;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::Notify;
+
+    /// 构造测试用 AppState（in-memory DB，与生产 schema 一致）。
+    fn sop_test_state() -> AppState {
+        let conn = Connection::open_in_memory().unwrap();
+        init_database(&conn).unwrap();
+        AppState {
+            db: Mutex::new(conn),
+            sentinel_dirty: Arc::new(AtomicBool::new(false)),
+            sentinel_notify: Arc::new(Notify::new()),
+            sentinel_enabled: Arc::new(AtomicBool::new(false)),
+            mcp_manager: Arc::new(Mutex::new(crate::agent::mcp::McpServerManager::new())),
+            feishu_client: Arc::new(tokio::sync::Mutex::new(
+                crate::adapter::feishu::FeishuClient::new().unwrap(),
+            )),
+            knowledge: crate::db::mock_knowledge(),
+            agent_cancel: Arc::new(AtomicBool::new(false)),
+            agent_inbox: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+        }
+    }
+
+    /// 构造完整 skill fixture：临时目录写 SKILL.md + skills 表插记录 + settings 设 skills_root。
+    /// 返回 (state, skill_id)。
+    fn setup_skill_fixture(title: &str, content: &str) -> (AppState, String) {
+        let state = sop_test_state();
+        let dir =
+            std::env::temp_dir().join(format!("po_sop_test_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("SKILL.md");
+        std::fs::write(&file, content).unwrap();
+
+        let skill_id = format!("skill_test_{}", uuid::Uuid::new_v4().simple());
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('skills_root', ?1)",
+                rusqlite::params![dir.to_string_lossy().to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO skills (id, title, excerpt, tags, file_path, category, sort_order) VALUES (?1, ?2, '', '[]', ?3, '_uncategorized', 0)",
+                rusqlite::params![skill_id, title, file.to_string_lossy().to_string()],
+            )
+            .unwrap();
+        }
+        (state, skill_id)
+    }
+
+    /// 功能：完整链路（skill 记录 → 文件读取 → 路径校验 → 模板生成 → 落库 → 返回）
+    #[test]
+    fn test_generate_sop_impl_happy_path() {
+        let content = "---\n\
+            title: 部署助手\n\
+            description: 自动化部署前端应用\n\
+            capabilities: [build, deploy]\n\
+            allowed_tools: [run_cmd, read_file]\n\
+            ---\n\
+            # 部署助手\n\n\
+            ## 操作步骤\n\n1. 安装依赖\n2. 构建产物\n\n\
+            ## 注意事项\n\n生产环境部署需二次确认";
+        let (state, skill_id) = setup_skill_fixture("部署助手", content);
+
+        let sop = generate_sop_from_skill_impl(&state, &skill_id).expect("generate sop");
+
+        // 返回结构验证
+        assert!(sop.id.starts_with("sop_"), "id 应以 sop_ 前缀");
+        assert_eq!(sop.skill_id.as_deref(), Some(skill_id.as_str()));
+        assert_eq!(sop.title, "部署助手 操作手册");
+        assert_eq!(sop.source, "template");
+        assert!(sop.content.contains("## 目标\n\n自动化部署前端应用"));
+        assert!(sop.content.contains("- 能力：build、deploy"));
+        assert!(sop.content.contains("- 工具：run_cmd、read_file"));
+        assert!(sop.content.contains("### 操作步骤\n1. 安装依赖"));
+        assert!(sop
+            .content
+            .contains("## 注意事项\n\n### 注意事项\n生产环境部署需二次确认"));
+
+        // DB 落库验证（独立会话读取，非仅返回值）
+        let conn = state.db.lock().unwrap();
+        let (count, db_source, db_skill_id): (i64, String, String) = conn
+            .query_row(
+                "SELECT COUNT(*), MAX(source), MAX(skill_id) FROM sops",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(db_source, "template");
+        assert_eq!(db_skill_id, skill_id);
+    }
+
+    /// 功能：skill_id 不存在 → 明确错误"未找到对应 Skill"，且不落库
+    #[test]
+    fn test_generate_sop_impl_skill_not_found() {
+        let (state, _) = setup_skill_fixture("任意", "内容");
+        let err = generate_sop_from_skill_impl(&state, "skill_nonexistent")
+            .expect_err("should error for missing skill");
+        assert_eq!(err, "未找到对应 Skill");
+        let conn = state.db.lock().unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "失败时不应写入 sops");
+    }
+
+    /// 功能：文件路径存在记录但文件已删除 → 读取失败错误
+    #[test]
+    fn test_generate_sop_impl_file_missing() {
+        let (state, skill_id) = setup_skill_fixture("任意", "内容");
+        // 找到 fixture 文件并删除，模拟文件丢失
+        let file_path: String = {
+            let conn = state.db.lock().unwrap();
+            conn.query_row(
+                "SELECT file_path FROM skills WHERE id=?1",
+                rusqlite::params![skill_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        std::fs::remove_file(&file_path).unwrap();
+
+        let err = generate_sop_from_skill_impl(&state, &skill_id)
+            .expect_err("should error for missing file");
+        assert!(
+            err.contains("读取 Skill 文件失败"),
+            "错误信息应含读取失败提示，实际：{}",
+            err
+        );
+    }
+
+    /// 功能：SKILL.md 内容为空/纯空白 → 明确错误，不生成空 SOP
+    #[test]
+    fn test_generate_sop_impl_empty_content() {
+        let (state, skill_id) = setup_skill_fixture("空技能", "   \n\n  ");
+        let err = generate_sop_from_skill_impl(&state, &skill_id)
+            .expect_err("should error for empty content");
+        assert_eq!(err, "Skill 文件内容为空，无法生成 SOP");
+    }
+
+    /// 功能：file_path 越界（skills_root 之外的目录）→ 路径校验拒绝
+    #[test]
+    fn test_generate_sop_impl_path_outside_roots() {
+        let (state, skill_id) = setup_skill_fixture("任意", "内容");
+        // 构造一个 root 之外的兄弟目录文件
+        let outside =
+            std::env::temp_dir().join(format!("po_sop_outside_{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside_file = outside.join("evil.md");
+        std::fs::write(&outside_file, "越界内容").unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute(
+                "UPDATE skills SET file_path=?1 WHERE id=?2",
+                rusqlite::params![outside_file.to_string_lossy().to_string(), skill_id],
+            )
+            .unwrap();
+        }
+
+        let err = generate_sop_from_skill_impl(&state, &skill_id)
+            .expect_err("should deny path outside roots");
+        assert!(
+            err.contains("Access denied"),
+            "应触发路径校验拒绝，实际：{}",
+            err
+        );
+    }
+
+    /// 功能：连续生成多条 SOP → sort_order 递增，全部落库
+    #[test]
+    fn test_generate_sop_impl_sort_order_increments() {
+        let (state, skill_id) = setup_skill_fixture("迭代", "描述。\n\n## 步骤\n\n第一步");
+        let sop1 = generate_sop_from_skill_impl(&state, &skill_id).unwrap();
+        let sop2 = generate_sop_from_skill_impl(&state, &skill_id).unwrap();
+
+        assert_eq!(sop1.sort_order + 1, sop2.sort_order, "sort_order 应递增");
+        assert_ne!(sop1.id, sop2.id, "每次生成独立 id");
+        let conn = state.db.lock().unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sops", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2, "两条 SOP 均应落库");
     }
 }

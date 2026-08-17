@@ -13,6 +13,7 @@ const TYPE_LABEL: Record<KbSourceType, string> = {
   learning: '学习',
   decision: '决策',
   strategy: '战略',
+  note_file: '笔记文件',
 };
 
 /** snippet 中命中词以 [ … ] 包裹，渲染为高亮 <mark>。 */

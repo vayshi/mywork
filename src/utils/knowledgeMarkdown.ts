@@ -69,7 +69,7 @@ export function previewOf(body: string, max = 120): string {
  * @param body  Markdown 正文（不含 frontmatter）
  * @param fields frontmatter 字段表（含 key）
  */
-export function buildNoteBody(body: string, fields: Record<string, string>): string {
+export function buildNoteBody(body: string, fields: Record<string, string | undefined>): string {
   const keys = Object.keys(fields).filter((k) => k && fields[k] !== undefined);
   if (keys.length === 0) return body;
   const fm = keys.map((k) => `${k}: ${fields[k]}`).join('\n');

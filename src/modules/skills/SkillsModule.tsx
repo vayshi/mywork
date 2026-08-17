@@ -76,7 +76,7 @@ export default function SkillsModule() {
     skillId?: string;
     title: string;
     content: string;
-    source: 'manual' | 'ai_decomposed';
+    source: 'manual' | 'template';
   }>({ open: false, title: '', content: '', source: 'manual' });
   const [generatingSopId, setGeneratingSopId] = useState<string | null>(null);
   const { notify } = useNotify();
@@ -563,7 +563,7 @@ export default function SkillsModule() {
                   <div className="sop-card-header">
                     <h4 className="sop-card-title">{sop.title}</h4>
                     <span className={`sop-source-badge ${sop.source}`}>
-                      {sop.source === 'ai_decomposed' ? '🤖 AI 拆解' : '✍️ 手工'}
+                      {sop.source === 'template' ? '📋 模板' : '✍️ 手工'}
                     </span>
                   </div>
                   <p className="sop-card-skill">

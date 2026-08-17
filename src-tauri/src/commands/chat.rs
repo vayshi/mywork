@@ -35,7 +35,7 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
                 .map(|(n, d)| format!("/{} — {}", n, d))
                 .collect::<Vec<_>>()
                 .join("\n");
-            emit_text(&app, &format!("Unknown: /{}\n\n{}", main, list))
+            crate::agent::emit_text(&app, &format!("Unknown: /{}\n\n{}", main, list), "chat")
                 .await
                 .map_err(|e| {
                     log::error!("[chat] chat_execute emit_text failed: error={}", e);
@@ -64,12 +64,13 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
                     .map(|(n, d)| format!("/{} — {}", n, d))
                     .collect::<Vec<_>>()
                     .join("\n");
-                emit_text(
+                crate::agent::emit_text(
                     &app,
                     &format!(
                         "Commands:\n{}\n\n提示：AI Provider 请在「设置」页配置 HTTP Provider。",
                         cmds
                     ),
+                    "chat",
                 )
                 .await?;
             }
@@ -83,7 +84,7 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
                     None => "Status:\n  未配置 AI Provider，请在「设置」页配置 HTTP Provider。"
                         .to_string(),
                 };
-                emit_text(&app, &s).await?;
+                crate::agent::emit_text(&app, &s, "chat").await?;
             }
             "provider" => {
                 let state = app.state::<crate::db::AppState>();
@@ -94,14 +95,15 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
                     ),
                     None => "未配置 AI Provider，请在「设置」页配置 HTTP Provider。".to_string(),
                 };
-                emit_text(&app, &s).await?;
+                crate::agent::emit_text(&app, &s, "chat").await?;
             }
             "decompose" => {
                 let desc = parts.get(1..).map(|s| s.join(" ")).unwrap_or_default();
                 if desc.is_empty() {
-                    emit_text(
+                    crate::agent::emit_text(
                         &app,
                         "/decompose <description>\nExample: /decompose Build an API gateway",
+                        "chat",
                     )
                     .await?;
                 } else {
@@ -111,9 +113,10 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
             "analyze" => {
                 let target = parts.get(1..).map(|s| s.join(" ")).unwrap_or_default();
                 if target.is_empty() {
-                    emit_text(
+                    crate::agent::emit_text(
                         &app,
                         "/analyze <file_path>\nExample: /analyze skills/pm-sop.md",
+                        "chat",
                     )
                     .await?;
                 } else {
@@ -131,7 +134,7 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
                     Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
                     Err(e) => format!("git: {}", e),
                 };
-                emit_text(&app, &text).await?;
+                crate::agent::emit_text(&app, &text, "chat").await?;
             }
             _ => {}
         }
@@ -148,10 +151,35 @@ pub async fn chat_execute(app: tauri::AppHandle, message: String) -> Result<(), 
     Ok(())
 }
 
-/// Stream a multi-line text payload to the frontend. Delegates to the shared
-/// `agent::emit_text` implementation (removes the duplicated helper).
-async fn emit_text(app: &tauri::AppHandle, text: &str) -> Result<(), String> {
-    crate::agent::emit_text(app, text, "chat").await
+/// 取消正在运行的 Agent Loop（前端「停止」按钮调用，P0）。
+///
+/// 仅置取消标志（非阻塞，立即返回）；循环在最近检查点
+/// （迭代顶部 / 工具 dispatch 前）感知后优雅退出：
+/// 已产生的消息仍会持久化（H1），并 emit「已按停止按钮取消」提示。
+#[tauri::command]
+pub fn agent_cancel(state: tauri::State<crate::db::AppState>) -> Result<(), String> {
+    state.request_agent_cancel();
+    log::info!("[chat] agent_cancel: requested");
+    Ok(())
+}
+
+/// 循环运行中提交补充/纠偏指令（steering，P1）。
+///
+/// 非阻塞：指令入队后立即返回，Agent Loop 在下一轮迭代头部 drain 合并进
+/// 上下文（next-step 语义，不打断当前工具执行）。与「停止」互补：
+/// 停止 = 终止轮次；steering = 中途纠偏方向。
+#[tauri::command]
+pub fn agent_steer(
+    state: tauri::State<crate::db::AppState>,
+    message: String,
+) -> Result<(), String> {
+    let msg = message.trim().to_string();
+    if msg.is_empty() {
+        return Err("steering message is empty".into());
+    }
+    state.push_agent_steer(msg);
+    log::info!("[chat] agent_steer: queued");
+    Ok(())
 }
 
 /// Ask the AI to break a project description into a JSON plan and persist
@@ -163,18 +191,24 @@ async fn run_decompose(app: &tauri::AppHandle, desc: &str) -> Result<(), String>
     let state = app.state::<crate::db::AppState>();
     if crate::agent::read_http_config(&state).is_none() {
         log::warn!("[chat] run_decompose no ai provider configured");
-        emit_text(app, "未配置 AI Provider，请在设置中配置 HTTP Provider。")
-            .await
-            .map_err(|e| {
-                log::error!("[chat] run_decompose emit no_provider failed: error={}", e);
-                e
-            })?;
+        crate::agent::emit_text(
+            app,
+            "未配置 AI Provider，请在设置中配置 HTTP Provider。",
+            "chat",
+        )
+        .await
+        .map_err(|e| {
+            log::error!("[chat] run_decompose emit no_provider failed: error={}", e);
+            e
+        })?;
         return Ok(());
     }
-    emit_text(app, "AI analyzing...").await.map_err(|e| {
-        log::error!("[chat] run_decompose emit analyzing failed: error={}", e);
-        e
-    })?;
+    crate::agent::emit_text(app, "AI analyzing...", "chat")
+        .await
+        .map_err(|e| {
+            log::error!("[chat] run_decompose emit analyzing failed: error={}", e);
+            e
+        })?;
     // 复用共享 helper：同一套 prompt 与 JSON 解析逻辑（含流式 emit）
     let a = app.clone();
     let value = crate::commands::plan::build_plan_from_provider(
@@ -264,10 +298,12 @@ async fn run_decompose(app: &tauri::AppHandle, desc: &str) -> Result<(), String>
             title, pc, sc
         )
     };
-    emit_text(app, &summary).await.map_err(|e| {
-        log::error!("[chat] run_decompose emit summary failed: error={}", e);
-        e
-    })?;
+    crate::agent::emit_text(app, &summary, "chat")
+        .await
+        .map_err(|e| {
+            log::error!("[chat] run_decompose emit summary failed: error={}", e);
+            e
+        })?;
     Ok(())
 }
 
@@ -310,7 +346,7 @@ async fn run_analyze(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
         );
         format!("Cannot read {}: {}", safe.display(), e)
     })?;
-    emit_text(app, &format!("AI analyzing {}...", path))
+    crate::agent::emit_text(app, &format!("AI analyzing {}...", path), "chat")
         .await
         .map_err(|e| {
             log::error!(
@@ -359,10 +395,12 @@ async fn run_context(app: &tauri::AppHandle) -> Result<(), String> {
     }
     ctx.push_str(&format!("Platform: {}\n", std::env::consts::OS));
     ctx.push_str("Modules: projects, skills, writing, review, online-docs, settings\n\nType /help for commands.");
-    emit_text(app, &ctx).await.map_err(|e| {
-        log::error!("[chat] run_context emit failed: error={}", e);
-        e
-    })?;
+    crate::agent::emit_text(app, &ctx, "chat")
+        .await
+        .map_err(|e| {
+            log::error!("[chat] run_context emit failed: error={}", e);
+            e
+        })?;
     Ok(())
 }
 

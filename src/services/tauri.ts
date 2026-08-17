@@ -206,7 +206,7 @@ export const createSop = (payload: {
   skillId?: string;
   title: string;
   content: string;
-  source: 'manual' | 'ai_decomposed';
+  source: 'manual' | 'template';
 }) =>
   safeInvoke<Sop>('create_sop', {
     skill_id: payload.skillId ?? null,
@@ -322,6 +322,15 @@ export const testProviderConnection = (config: ProviderConfig) =>
 // ═════════════════════════════════════════════════════
 
 export const chatExecute = (message: string) => safeInvoke<void>('chat_execute', { message });
+
+/** 请求取消正在运行的 Agent Loop（停止按钮）。非阻塞：仅置取消标志，
+ *  循环在最近检查点优雅退出，已产生消息仍会持久化。 */
+export const agentCancel = () => safeInvoke<void>('agent_cancel');
+
+/** 循环运行中提交补充/纠偏指令（steering）。非阻塞：指令入队后立即返回，
+ *  Agent Loop 在下一轮迭代头部合并进上下文，不打断当前工具执行。 */
+export const agentSteer = (message: string) =>
+  safeInvoke<void>('agent_steer', { message });
 
 /** 加载最近 N 条对话历史（默认 100，按时间升序返回）。 */
 export const listChatMessages = (limit?: number) =>
@@ -725,28 +734,28 @@ export const getDreamConfig = () =>
 
 /** 新建一篇知识笔记（Markdown）；body 可含 frontmatter（会被保留并注入 `key`）。
  *  notebook 缺省时落到默认知识笔记本 `kb_default`。返回新建笔记元信息（含 id）。 */
-export const createKnowledgeNote = (body: string, notebook?: string) =>
-  safeInvoke<KnowledgeNote>('create_knowledge_note', { body, notebook });
+export const kbNoteCreate = (body: string, notebook?: string) =>
+  safeInvoke<KnowledgeNote>('kb_note_create', { body, notebook });
 
 /** 读取一篇知识笔记，返回含 frontmatter `key` 的完整 Markdown。 */
-export const readKnowledgeNote = (id: string) =>
-  safeInvoke<KnowledgeNoteContent>('read_knowledge_note', { id });
+export const kbNoteRead = (id: string) =>
+  safeInvoke<KnowledgeNoteContent>('kb_note_read', { id });
 
 /** 覆盖更新一篇知识笔记正文（保留 frontmatter `key`）。 */
-export const updateKnowledgeNote = (id: string, body: string) =>
-  safeInvoke<KnowledgeNote>('update_knowledge_note', { id, body });
+export const kbNoteUpdate = (id: string, body: string) =>
+  safeInvoke<KnowledgeNote>('kb_note_update', { id, body });
 
 /** 删除一篇知识笔记（.md 物理文件 + index 同步移除）。返回是否真正删除了文件。 */
-export const deleteKnowledgeNote = (id: string) =>
-  safeInvoke<boolean>('delete_knowledge_note', { id });
+export const kbNoteDelete = (id: string) =>
+  safeInvoke<boolean>('kb_note_delete', { id });
 
 /** 以磁盘 .md 为准重建知识库索引（双向对账）。返回新增/移除条数报告。 */
-export const rebuildKnowledgeIndex = () =>
-  safeInvoke<KnowledgeRebuildReport>('rebuild_knowledge_index');
+export const kbNoteRebuildIndex = () =>
+  safeInvoke<KnowledgeRebuildReport>('kb_note_rebuild_index');
 
-/** 全文搜索知识笔记。query 为空时后端返回空（设计如此），列表展示需走 listKnowledgeNotes。 */
-export const searchKnowledge = (query: string, limit?: number) =>
-  safeInvoke<KnowledgeSearchResult>('search_knowledge', { query, limit });
+/** 全文搜索知识笔记。query 为空时后端返回空（设计如此），列表展示需走 kbNoteList。 */
+export const kbNoteSearch = (query: string, limit?: number) =>
+  safeInvoke<KnowledgeSearchResult>('kb_note_search', { query, limit });
 
 // ── 列表辅助：后端无「列笔记」命令，这里用文件系统接口扫描 vault 目录 ──
 // 约定（与 lib.rs 对齐）：知识库 vault 位于 `<app_data_dir>/knowledge/vault/`。
@@ -764,7 +773,7 @@ import { splitFrontmatter, parseTagsField, previewOf } from '@/utils/knowledgeMa
  * 注意：依赖 vault 路径约定；非 Tauri 环境（如测试）调用方应自行 mock。
  * 任何一步失败都静默跳过该文件，保证列表不整体崩溃。
  */
-export async function listKnowledgeNotes(): Promise<KnowledgeNoteListItem[]> {
+export async function kbNoteList(): Promise<KnowledgeNoteListItem[]> {
   const { appDataDir, join } = await import('@tauri-apps/api/path');
   const base = await appDataDir();
   const vault = await join(base, 'knowledge', 'vault');

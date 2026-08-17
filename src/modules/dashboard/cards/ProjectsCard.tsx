@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   DashboardCard,
   Project,
@@ -44,27 +44,37 @@ export default function ProjectsCard({ card }: ProjectsCardProps) {
   // 无需 reload 整个应用，组件自动重渲染。
   const [boundProjectId, setBoundProjectId] = useState(card.source_project_id || '');
 
-  // 项目列表（用于绑定选择器）— 仅在未绑定时按需加载
+  // 监听项目删除信号：若绑定的项目已被删除，自动解绑
+  const projectDeletedSignal = useAppStore((s) => s.projectDeletedSignal);
+
+  // 项目列表（用于绑定选择器 + 删除校验）— 依赖删除信号以获取最新列表
   const { data: allProjects } = useAsyncData<Project[]>(
     () => getProjects(),
-    [boundProjectId, selecting],
+    [boundProjectId, selecting, projectDeletedSignal],
     false,
     [],
   );
 
-  // 绑定后加载近 N 天待办
+  // 绑定后加载近 N 天待办 — 依赖删除信号以在项目删除后刷新
   const { data: subs, loading } = useAsyncData<ProjectRecentSub[]>(
     () =>
       boundProjectId
         ? getProjectRecentSubs(boundProjectId, days)
         : Promise.resolve([]),
-    [boundProjectId, days],
+    [boundProjectId, days, projectDeletedSignal],
     false,
     [],
   );
 
   const setActiveModule = useAppStore((s) => s.setActiveModule);
   const setDashboardFocusTarget = useAppStore((s) => s.setDashboardFocusTarget);
+
+  // 项目删除后，若 boundProjectId 已不在项目列表中，自动解绑
+  useEffect(() => {
+    if (boundProjectId && allProjects.length > 0 && !allProjects.some((p) => p.id === boundProjectId)) {
+      setBoundProjectId('');
+    }
+  }, [boundProjectId, allProjects]);
 
   /** 绑定项目：持久化 source_project_id 并更新本地 state。 */
   const handleBindProject = async (p: Project) => {

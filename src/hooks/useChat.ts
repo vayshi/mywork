@@ -1,6 +1,12 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { chatExecute, listChatMessages, clearChatMessages } from '@/services/tauri';
+import {
+  chatExecute,
+  listChatMessages,
+  clearChatMessages,
+  agentCancel,
+  agentSteer,
+} from '@/services/tauri';
 import { logger } from '../utils/logger';
 
 interface ChatMessage {
@@ -15,6 +21,12 @@ interface UseChatReturn {
   sendMessage: (text: string) => Promise<void>;
   clearMessages: () => void;
   isRunning: boolean;
+  /** 请求后端取消正在运行的 Agent Loop（P0 停止按钮）。
+   *  非阻塞：isRunning 会在后端循环优雅退出后自动释放。 */
+  cancelRunning: () => void;
+  /** 循环运行中提交补充/纠偏指令（P1 steering）。
+   *  本地追加 user 气泡；指令入后端收件箱，下一轮迭代生效。 */
+  steerMessage: (text: string) => void;
 }
 
 /** Detect whether Tauri IPC bridge is available */
@@ -202,5 +214,30 @@ export function useChat(): UseChatReturn {
     }
   }, []);
 
-  return { messages, sendMessage, clearMessages, isRunning };
+  /** P0：请求取消正在运行的 Agent Loop（停止按钮）。
+   *  非阻塞调用；后端循环在最近检查点退出后 sendMessage 的 promise resolve，
+   *  isRunning 随之释放，无需前端本地改状态。 */
+  const cancelRunning = useCallback(() => {
+    if (!isRunning || !isTauri()) return;
+    logger.info('[chat] cancelRunning requested');
+    agentCancel().catch((e) => logger.warn('[chat] agentCancel failed:', e));
+  }, [isRunning]);
+
+  /** P1：循环运行中提交 steering 指令（本地回显 + 入后端收件箱）。
+   *  不改变 isRunning（循环仍在跑）；后端在下一轮迭代头部合并并 emit 确认。 */
+  const steerMessage = useCallback(
+    (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || !isRunning || !isTauri()) return;
+      setMessages((prev) => [
+        ...prev,
+        { id: `steer-${Date.now()}-${msgCounterRef.current++}`, role: 'user', content: trimmed, timestamp: Date.now() },
+      ]);
+      logger.info('[chat] steering message queued');
+      agentSteer(trimmed).catch((e) => logger.warn('[chat] agentSteer failed:', e));
+    },
+    [isRunning],
+  );
+
+  return { messages, sendMessage, clearMessages, isRunning, cancelRunning, steerMessage };
 }

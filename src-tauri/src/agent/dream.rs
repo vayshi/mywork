@@ -1117,6 +1117,10 @@ mod tests {
                 crate::adapter::feishu::FeishuClient::new().unwrap(),
             )),
             knowledge: crate::db::mock_knowledge(),
+            agent_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            agent_inbox: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::VecDeque::new(),
+            )),
         }
     }
 

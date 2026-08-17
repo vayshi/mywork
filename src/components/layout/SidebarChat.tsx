@@ -14,7 +14,8 @@ function SendIcon() {
 }
 
 export default function SidebarChat() {
-  const { messages, sendMessage, clearMessages, isRunning } = useChat();
+  const { messages, sendMessage, clearMessages, isRunning, cancelRunning, steerMessage } =
+    useChat();
   const { notify } = useNotify();
   const [input, setInput] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -32,9 +33,15 @@ export default function SidebarChat() {
   }, [messages]);
 
   async function handleSend() {
-    if (!input.trim() || isRunning) return;
+    if (!input.trim()) return;
     const text = input;
     setInput('');
+
+    // P1 steering：Agent 运行中，输入分流为补充指令（不新开轮次）
+    if (isRunning) {
+      steerMessage(text);
+      return;
+    }
 
     if (text.trim() === '/clear') {
       clearMessages();
@@ -185,13 +192,23 @@ export default function SidebarChat() {
           <input
             ref={inputRef}
             type="text"
-            placeholder="输入指令 (e.g. /help)..."
+            placeholder={isRunning ? '补充指令（发送给运行中的 Agent）...' : '输入指令 (e.g. /help)...'}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            disabled={isRunning}
           />
-          <button onClick={handleSend} disabled={isRunning}>
+          {isRunning && (
+            <button
+              onClick={cancelRunning}
+              title="停止生成（当前调用完成后取消）"
+              style={{ color: '#e5484d' }}
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                <rect x="6" y="6" width="12" height="12" rx="2" />
+              </svg>
+            </button>
+          )}
+          <button onClick={handleSend} disabled={!input.trim()}>
             <SendIcon />
           </button>
         </div>

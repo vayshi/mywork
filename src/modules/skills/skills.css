@@ -627,7 +627,7 @@
   font-family: var(--font-mono);
 }
 
-.sop-source-badge.ai_decomposed {
+.sop-source-badge.template {
   background: color-mix(in oklch, var(--accent) 16%, transparent);
   color: var(--accent);
 }

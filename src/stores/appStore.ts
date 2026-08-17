@@ -11,6 +11,12 @@ interface AppStore {
   createProjectSignal: number;
   triggerCreateProject: () => void;
 
+  // ── Global "Project Deleted" trigger ──
+  // Incremented by ProjectList after a project is deleted;
+  // Dashboard widgets (WeekCalendar, ProjectsCard) listen to refresh data.
+  projectDeletedSignal: number;
+  triggerProjectDeleted: () => void;
+
   // ── Cross-module focus target (dashboard → other modules) ──
   // Set by dashboard cards when the user clicks a linked item;
   // target modules read it via useEffect and clear it after focusing.
@@ -27,6 +33,10 @@ export const useAppStore = create<AppStore>((set) => ({
   // ── Global "Create Project" trigger ──
   createProjectSignal: 0,
   triggerCreateProject: () => set((s) => ({ createProjectSignal: s.createProjectSignal + 1 })),
+
+  // ── Global "Project Deleted" trigger ──
+  projectDeletedSignal: 0,
+  triggerProjectDeleted: () => set((s) => ({ projectDeletedSignal: s.projectDeletedSignal + 1 })),
 
   // ── Cross-module focus target ──
   dashboardFocusTarget: null,

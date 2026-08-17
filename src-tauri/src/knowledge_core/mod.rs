@@ -6,7 +6,7 @@
 //! ## 关键约定（与 flowix-core 对齐）
 //! - **Markdown 是唯一真源**：每个笔记是 `<vault>/<filename>.md`，frontmatter 里
 //!   自动带 `key: <id>` 字段（flowix `create_memo` 注入），作为知识库主键。
-//! - **index.db 可重建**：`rebuild_knowledge_index` 走 `reconcile_with_disk_bidirectional`，
+//! - **index.db 可重建**：`kb_note_rebuild_index` 走 `reconcile_with_disk_bidirectional`，
 //!   以磁盘 .md 为准重建 memo index 与 notebook registry，永不丢数据。
 //! - **与 personal-os.db 完全隔离**：独立 SQLite 连接（flowix 的 `index.db`），
 //!   不触碰业务表，零迁移、零冲突。
@@ -230,7 +230,7 @@ fn derive_title(body: &str) -> String {
 ///
 /// 委托给 `create_kb_impl`（DRY，行为不变）。
 #[tauri::command]
-pub async fn create_knowledge_note(
+pub async fn kb_note_create(
     state: State<'_, AppState>,
     body: String,
     notebook: Option<String>,
@@ -245,7 +245,7 @@ pub async fn create_knowledge_note(
 ///
 /// 委托给 `read_kb_impl`（DRY，行为不变）。
 #[tauri::command]
-pub async fn read_knowledge_note(
+pub async fn kb_note_read(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<KnowledgeNoteContent, String> {
@@ -254,7 +254,7 @@ pub async fn read_knowledge_note(
 
 /// 覆盖更新一篇知识笔记的正文（保留 frontmatter `key`，必要时随标题改名）。
 #[tauri::command]
-pub async fn update_knowledge_note(
+pub async fn kb_note_update(
     state: State<'_, AppState>,
     id: String,
     body: String,
@@ -270,7 +270,7 @@ pub async fn update_knowledge_note(
 
 /// 删除一篇知识笔记（.md 物理文件 + memo index 同步移除）。
 #[tauri::command]
-pub async fn delete_knowledge_note(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+pub async fn kb_note_delete(state: State<'_, AppState>, id: String) -> Result<bool, String> {
     with_service(&state, |svc| {
         let deleted = svc.delete_memo(&id)?;
         Ok(deleted.file_removed)
@@ -279,7 +279,7 @@ pub async fn delete_knowledge_note(state: State<'_, AppState>, id: String) -> Re
 
 /// 以磁盘 .md 为准重建知识库索引（双向对账：注册缺失文件 + 清理幽灵条目）。
 #[tauri::command]
-pub async fn rebuild_knowledge_index(
+pub async fn kb_note_rebuild_index(
     state: State<'_, AppState>,
 ) -> Result<KnowledgeRebuildReport, String> {
     with_memo_file(&state, |mf| {
@@ -297,7 +297,7 @@ pub async fn rebuild_knowledge_index(
 ///
 /// 委托给 `search_kb_impl`（DRY，行为不变）。
 #[tauri::command]
-pub async fn search_knowledge(
+pub async fn kb_note_search(
     state: State<'_, AppState>,
     query: String,
     limit: Option<usize>,
@@ -440,8 +440,8 @@ fn compose_note_markdown(body: &str, tags: &[String]) -> String {
 
 /// 搜索 Markdown 知识库（flowix CJK bigram 倒排索引）。
 ///
-/// 与 legacy `search_kb`（业务表 FTS5，`commands::knowledge::search_kb_impl`）
-/// 是两套独立系统；本函数只搜 Markdown 笔记真源。
+/// 与 `search_kb`（业务表 FTS5，`commands::knowledge::search_kb_impl`）共享统一检索入口，
+/// 但本函数专注 Markdown 笔记真源，中文 CJK bigram 检索更准。
 /// 空查询直接返回空结果（不报错），方便 agent 工具在缺省 query 时安全返回。
 pub fn search_kb_impl(
     state: &AppState,
@@ -488,6 +488,39 @@ pub fn read_kb_impl(state: &AppState, id: &str) -> Result<KnowledgeNoteContent, 
             body: doc.body,
         })
     })
+}
+
+/// 收集默认知识笔记本中所有笔记的 `(source_id, title, body)`，供 `kb_fts` 全量重建索引用。
+///
+/// - `source_id` = 物理文件名（含 `.md`，作为 `kb_fts` 唯一键）
+/// - `title` = 文件名去 `.md`（与 `list_kb_impl` 的标题口径一致）
+/// - `body` = 完整 Markdown（含 YAML frontmatter），保证全文可检索
+///
+/// 内部独立持有 `knowledge` 写锁并自行释放；**调用方不得在持有主库 `db` 锁时调用**
+/// （避免双锁死锁），应先在拿 `db` 锁之前收集完毕。
+pub fn collect_note_bodies_for_index(
+    state: &AppState,
+) -> Result<Vec<(String, String, String)>, String> {
+    let guard = state
+        .knowledge
+        .write()
+        .map_err(|_| "knowledge lock poisoned".to_string())?;
+    let mut svc = MemoService::new(&guard);
+    let memos = svc.list_all_memos(Some(DEFAULT_NOTEBOOK_ID));
+    let mut out: Vec<(String, String, String)> = Vec::with_capacity(memos.len());
+    for m in memos {
+        // 标题取文件名（去 .md）；正文取完整 Markdown，保证全文可检索
+        let title = m.filename.trim_end_matches(".md").to_string();
+        match svc.get_memo(&m.id) {
+            Ok(doc) => out.push((m.filename.clone(), title, doc.body)),
+            Err(e) => log::warn!(
+                "[knowledge] collect_note_bodies_for_index skip memo id={} error={}",
+                m.id,
+                e
+            ),
+        }
+    }
+    Ok(out)
 }
 
 /// 列举默认知识笔记本中的笔记。
@@ -802,7 +835,7 @@ mod tests {
         assert_eq!(report.added, 0, "existing memo should not be re-added");
         assert_eq!(report.removed, 0, "existing memo should not be removed");
 
-        // 重建后搜索仍应命中（验证 rebuild_knowledge_index 不丢数据）。
+        // 重建后搜索仍应命中（验证 kb_note_rebuild_index 不丢数据）。
         let mut svc = MemoService::new(&mf);
         let results = svc
             .search_memos("检索", None, 10)
@@ -839,6 +872,10 @@ mod tests {
                 crate::adapter::feishu::FeishuClient::new().unwrap(),
             )),
             knowledge,
+            agent_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            agent_inbox: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::VecDeque::new(),
+            )),
         };
         (temp, state)
     }

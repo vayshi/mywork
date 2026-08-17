@@ -53,6 +53,68 @@ fn clamp_tool_result(s: &str) -> String {
 /// U4：纯文本响应（无 tool_call）时写入 tool_calls_log 的 tool_name 占位符。
 const TEXT_RESPONSE_TOOL_NAME: &str = "(text_response)";
 
+/// Agent Loop 结构化轮次结果（P0 借鉴 dsh TurnEndReason 的 Rust 化简化）。
+///
+/// 区分「正常完成 / 被迫截断 / 用户取消 / 出错」，供日志与前端提示区分
+/// 轮次结束语义（此前统一 break，前端无法感知轮次为何结束）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoopOutcome {
+    /// 模型输出纯文本（无 tool_call），正常完成。
+    Completed,
+    /// 达到 MAX_ITERATIONS 上限被迫截断。
+    MaxIterations,
+    /// 用户通过「停止」按钮取消（agent_cancel 标志在检查点命中）。
+    Cancelled,
+    /// LLM 调用 / 工具执行 / emit 失败。
+    Error(String),
+}
+
+/// P0：LLM 调用瞬时错误重试的退避时长。
+const LLM_RETRY_BACKOFF_MS: u64 = 1000;
+
+/// P1：kb 命中签名（source_type:source_id:title 拼接），用于检测迭代间命中集
+/// 是否变化——仅变化时注入刷新消息，避免每轮重复注入相同内容撑爆上下文。
+fn kb_hits_signature(hits: &[crate::commands::knowledge::KbHit]) -> String {
+    hits.iter()
+        .map(|h| format!("{}:{}:{}", h.source_type, h.source_id, h.title))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// P1：把刷新后的 kb 命中格式化为注入 LLM 的紧凑文本（作为 user 消息追加，
+/// 因 rllm 的 system 为构建期注入不可中途重建——借鉴 dsh per-step assembly 的
+/// Rust 化变体：内容以 user 角色随循环步进刷新）。
+fn format_kb_refresh(hits: &[crate::commands::knowledge::KbHit]) -> String {
+    let lines: Vec<String> = hits
+        .iter()
+        .map(|h| format!("- [{}] {} | {}", h.source_type, h.title, h.snippet))
+        .collect();
+    format!(
+        "[系统提示：知识库检索结果已刷新（工具执行导致数据变化），以下为最新命中，请基于此继续]\n{}",
+        lines.join("\n")
+    )
+}
+
+/// P0：判断 LLM 错误是否为瞬时错误（网络抖动 / 限流 / 服务端过载），
+/// 仅此类错误值得重试；配置错误（401 无效 key 等）重试无意义。
+fn is_transient_llm_error(e: &str) -> bool {
+    const HINTS: &[&str] = &[
+        "timeout",
+        "timed out",
+        "connection",
+        "network",
+        "temporarily",
+        "502",
+        "503",
+        "504",
+        "429",
+        "rate limit",
+        "overloaded",
+    ];
+    let lower = e.to_lowercase();
+    HINTS.iter().any(|h| lower.contains(h))
+}
+
 /// U2：触发 destructive capability 的启发式关键词清单（英文与显式组合词直接命中）。
 ///
 /// 当 user_msg 无 `/destructive` 显式前缀但命中以下任一关键词时，
@@ -180,13 +242,28 @@ fn filter_tools_by_capability(tools: &[ToolSpec], user_msg: &str) -> Vec<ToolSpe
 pub async fn run(app: &AppHandle, user_msg: &str) -> Result<(), String> {
     log::info!("[agent] loop run: start msg_len={}", user_msg.len());
     let state = app.state::<AppState>();
+    // P0：启动新一轮循环前清除上一轮可能残留的取消标志；
+    // P1：同时丢弃上一轮遗留的 steering 指令（新一轮从干净状态开始）。
+    state.clear_agent_cancel();
+    let stale = state.drain_agent_inbox();
+    if !stale.is_empty() {
+        log::warn!(
+            "[agent] loop run: discarded {} stale steering message(s) from previous run",
+            stale.len()
+        );
+    }
 
     // 读取 HTTP 配置；不可用时直接提示用户配置（无 CLI 回退）
     let cfg = match crate::agent::read_http_config(&state) {
         Some(c) => c,
         None => {
             log::warn!("[agent] no HTTP provider configured");
-            emit_text(app, "未配置 AI Provider，请在设置中配置 HTTP Provider。").await?;
+            crate::agent::emit_text(
+                app,
+                "未配置 AI Provider，请在设置中配置 HTTP Provider。",
+                "agent",
+            )
+            .await?;
             return Ok(());
         }
     };
@@ -218,6 +295,8 @@ async fn run_agent_loop(
     // 1. 组装 system prompt（rllm 在构建期注入 system，故必须先于 Provider 构造）
     let kb_hits = search_kb_impl(state, user_msg.to_string(), Some(5)).unwrap_or_default();
     let system = build_system_prompt(&kb_hits);
+    // P1：记录初始命中签名，供迭代内刷新对比（仅变化时注入）
+    let mut last_kb_sig = kb_hits_signature(&kb_hits);
 
     // T2：用 rllm 统一 Provider 替换自研 HttpProvider；system 在构建期注入。
     let provider = RllmProvider::new(cfg.clone(), Some(system.clone()))?;
@@ -239,9 +318,11 @@ async fn run_agent_loop(
     // H1 修复：loop 主体包进 async block 收集结果。无论循环成功还是中途失败
     // （provider.chat 错误 / emit 失败 / 工具错误），最后都统一保存已产生的消息，
     // 避免整轮对话上下文丢失。
-    let loop_result: Result<(), String> = (async {
+    // P0：返回 LoopOutcome 结构化轮次结果（Completed/MaxIterations/Cancelled/Error）。
+    // block 内部用 Result<LoopOutcome, String> 以保留 `?` 传播，外层统一收敛为 LoopOutcome。
+    let loop_result: LoopOutcome = match (async {
         // 3. emit "Thinking" 提示
-        emit_text(app, &format!("Thinking ({}...)", display_name)).await?;
+        crate::agent::emit_text(app, &format!("Thinking ({}...)", display_name), "agent").await?;
 
         // 4. Agent Loop
         // U2：合并内置工具 + 已连接 MCP Server 的工具。
@@ -267,25 +348,90 @@ async fn run_agent_loop(
         );
         let mut iter = 0;
         loop {
+            // P0 取消检查点 1：迭代顶部。用户点击「停止」后，
+            // 当前 LLM 调用完成即在此退出，不再发起下一轮。
+            if state.is_agent_cancelled() {
+                log::info!("[agent] loop cancelled at iteration head: iter={}", iter);
+                crate::agent::emit_text(app, "\n[已按停止按钮取消]", "agent").await?;
+                return Ok(LoopOutcome::Cancelled);
+            }
+
+            // P1 steering：drain 收件箱中的用户补充指令，合并进上下文。
+            // 语义为 next-step 纠偏（借鉴 dsh Inbox）：不打断当前执行，
+            // 在下一轮 LLM 调用前生效。注：首轮迭代时 inbox 必为空（run 已清空）。
+            let steer_msgs = state.drain_agent_inbox();
+            for msg in &steer_msgs {
+                log::info!(
+                    "[agent] steering message merged: iter={} msg_len={}",
+                    iter,
+                    msg.len()
+                );
+                crate::agent::emit_text(app, &format!("\n[收到补充指令] {}", msg), "agent").await?;
+                messages.push(Message::user(format!("[用户补充指令] {}", msg)));
+            }
+
+            // P1 上下文刷新：重跑 kb 检索，命中集变化时以 user 消息注入最新结果
+            // （借鉴 dsh per-step assembly：循环内工具修改数据后，上下文随之更新）。
+            // 签名对比防止每轮重复注入；首轮必与初始签名一致故天然跳过。
+            if iter > 0 {
+                let fresh_hits =
+                    search_kb_impl(state, user_msg.to_string(), Some(5)).unwrap_or_default();
+                let fresh_sig = kb_hits_signature(&fresh_hits);
+                if fresh_sig != last_kb_sig && !fresh_hits.is_empty() {
+                    log::info!(
+                        "[agent] kb context refreshed at iter={}: hits={}",
+                        iter,
+                        fresh_hits.len()
+                    );
+                    messages.push(Message::user(format_kb_refresh(&fresh_hits)));
+                    last_kb_sig = fresh_sig;
+                }
+            }
+
             iter += 1;
             if iter > MAX_ITERATIONS {
                 log::warn!("[agent] loop reached max_iterations={}", MAX_ITERATIONS);
-                emit_text(app, &format!("\n[达到最大迭代次数 {}]", MAX_ITERATIONS)).await?;
-                break;
+                crate::agent::emit_text(app, &format!("\n[达到最大迭代次数 {}]", MAX_ITERATIONS), "agent").await?;
+                return Ok(LoopOutcome::MaxIterations);
             }
 
             log::info!("[agent] loop iteration: {}", iter);
-            let (text, tool_calls, usage) = provider
-                .chat(&messages, &system, &tools_spec, &|ev| match ev {
-                    StreamEvent::TextDelta(t) => {
-                        let _ = app.emit("chat-stream", t);
+            // P0：LLM 调用带瞬时错误重试（网络抖动/限流类，1 次退避重试；
+            // 借鉴 dsh request-error waterfall 的非插件化简化版）
+            let mut attempt = 0;
+            let (text, tool_calls, usage) = loop {
+                match provider
+                    .chat(&messages, &system, &tools_spec, &|ev| match ev {
+                        StreamEvent::TextDelta(t) => {
+                            let _ = app.emit("chat-stream", t);
+                        }
+                        StreamEvent::ToolCallDelta(fragment) => {
+                            log::debug!("[agent] tool call delta: {} bytes", fragment.len());
+                        }
+                        StreamEvent::Done => {}
+                    })
+                    .await
+                {
+                    Ok(v) => break v,
+                    Err(e) => {
+                        attempt += 1;
+                        if attempt <= 1 && is_transient_llm_error(&e) {
+                            log::warn!(
+                                "[agent] transient LLM error, retrying after {}ms: attempt={} error={}",
+                                LLM_RETRY_BACKOFF_MS,
+                                attempt,
+                                e
+                            );
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                LLM_RETRY_BACKOFF_MS,
+                            ))
+                            .await;
+                            continue;
+                        }
+                        return Err(e);
                     }
-                    StreamEvent::ToolCallDelta(fragment) => {
-                        log::debug!("[agent] tool call delta: {} bytes", fragment.len());
-                    }
-                    StreamEvent::Done => {}
-                })
-                .await?;
+                }
+            };
             // U4：日志记录 per-call token 用量（U4-5 将落库到 tool_calls_log）
             if let Some(u) = &usage {
                 log::info!(
@@ -315,7 +461,7 @@ async fn run_agent_loop(
                     iter,
                     text.len()
                 );
-                break;
+                return Ok(LoopOutcome::Completed);
             }
 
             // M1：限制每轮工具调用数量，防止 messages 无界膨胀
@@ -343,9 +489,32 @@ async fn run_agent_loop(
             // U4：改用 dispatch_with_timing 获取 duration_ms，供 U5 成本面板展示
             let mut outcomes: Vec<DispatchOutcome> = Vec::with_capacity(tool_calls.len());
             for call in &tool_calls {
+                // P0 取消检查点 2：每个工具 dispatch 前。LLM 已给出工具计划，
+                // 但用户在等待中取消——不再执行剩余工具，直接优雅退出。
+                if state.is_agent_cancelled() {
+                    log::info!(
+                        "[agent] loop cancelled before tool dispatch: iter={} remaining={}",
+                        iter,
+                        tool_calls.len() - outcomes.len()
+                    );
+                    // 已有工具结果仍写入审计日志，再退出
+                    if !outcomes.is_empty() {
+                        log_tool_calls(
+                            state,
+                            iter,
+                            &llm_call_id,
+                            &tool_calls,
+                            &outcomes,
+                            &text,
+                            usage.as_ref(),
+                        );
+                    }
+                    crate::agent::emit_text(app, "\n[已按停止按钮取消]", "agent").await?;
+                    return Ok(LoopOutcome::Cancelled);
+                }
                 log::info!("[agent] dispatching tool: name={}", call.name);
                 // emit 工具调用提示
-                emit_text(app, &format!("\n[调用工具: {}]", call.name)).await?;
+                crate::agent::emit_text(app, &format!("\n[调用工具: {}]", call.name), "agent").await?;
                 let outcome = tools::dispatch_with_timing(state, call).await;
                 match &outcome.result {
                     Ok(result) => {
@@ -385,9 +554,12 @@ async fn run_agent_loop(
             );
             // 继续循环，让 LLM 基于工具结果继续生成
         }
-        Ok(())
     })
-    .await;
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(e) => LoopOutcome::Error(e),
+    };
 
     // 5. 持久化本次新增的消息（跳过历史部分）——无论 loop 成功/失败均保存（H1）
     let new_messages = &messages[history_len..];
@@ -397,12 +569,17 @@ async fn run_agent_loop(
         log::warn!("[agent] failed to lock db for saving messages");
     }
     log::info!(
-        "[agent] loop complete: total_messages={} new_messages={} loop_ok={}",
+        "[agent] loop complete: total_messages={} new_messages={} outcome={:?}",
         messages.len(),
         new_messages.len(),
-        loop_result.is_ok()
+        loop_result
     );
-    loop_result
+    // P0：LoopOutcome 收敛回 Result 语义——Cancelled/MaxIterations 是用户可感知的
+    // 正常轮次结束（已 emit 提示），不作为错误冒泡给 chat_execute。
+    match loop_result {
+        LoopOutcome::Error(e) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// U4：把一次 LLM 调用产生的 tool_calls 与 usage 写入 tool_calls_log 表。
@@ -543,10 +720,11 @@ fn build_system_prompt(kb_hits: &[crate::commands::knowledge::KbHit]) -> String 
         }
     }
 
-    // T4：本地 Markdown 知识库笔记工具说明（与上方「业务知识库」是两套独立系统）。
+    // T4：本地 Markdown 知识库笔记工具说明（与上方「业务知识库」共享统一检索入口）。
     prompt.push_str("\n## 本地 Markdown 知识库笔记\n\n");
     prompt.push_str(
-        "除上方「业务知识库」外，你还可以直接读写本地 Markdown 笔记（两套系统相互独立）：\n",
+        "除上方「业务知识库」外，你还可以直接读写本地 Markdown 笔记（search_kb 已覆盖笔记检索，\
+         search_kb_notes 专注笔记真源、中文检索更准）：\n",
     );
     prompt.push_str("- `search_kb_notes`：搜索笔记内容（flowix CJK bigram 倒排，中文效果好）\n");
     prompt.push_str("- `read_kb_note`：读取某篇笔记的完整 Markdown（参数为笔记 id）\n");
@@ -577,11 +755,6 @@ fn build_system_prompt(kb_hits: &[crate::commands::knowledge::KbHit]) -> String 
     prompt
 }
 
-/// 流式输出文本到前端。委托 `agent::emit_text` 共享实现（消除与 commands::chat 的重复）。
-async fn emit_text(app: &AppHandle, text: &str) -> Result<(), String> {
-    crate::agent::emit_text(app, text, "agent").await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,6 +781,10 @@ mod tests {
                 crate::adapter::feishu::FeishuClient::new().unwrap(),
             )),
             knowledge: crate::db::mock_knowledge(),
+            agent_cancel: std::sync::Arc::new(AtomicBool::new(false)),
+            agent_inbox: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::VecDeque::new(),
+            )),
         }
     }
 
@@ -618,6 +795,61 @@ mod tests {
         assert!(prompt.contains("工具"));
         // 无 kb_hits 时不应包含「相关知识库条目」
         assert!(!prompt.contains("相关知识库条目"));
+    }
+
+    /// P0：瞬时错误判定——网络/限流/服务端过载类应重试，配置类不应重试。
+    #[test]
+    fn test_is_transient_llm_error_classifies_common_cases() {
+        // 瞬时错误：值得重试
+        assert!(is_transient_llm_error("Request timeout after 30s"));
+        assert!(is_transient_llm_error("connection reset by peer"));
+        assert!(is_transient_llm_error("HTTP 503 Service Unavailable"));
+        assert!(is_transient_llm_error("429 Too Many Requests"));
+        assert!(is_transient_llm_error("rate limit exceeded"));
+        assert!(is_transient_llm_error("model overloaded, try later"));
+        // 配置/鉴权类错误：重试无意义
+        assert!(!is_transient_llm_error("401 Unauthorized: invalid api key"));
+        assert!(!is_transient_llm_error("model not found: no such model"));
+        assert!(!is_transient_llm_error("insufficient balance"));
+    }
+
+    /// P1：kb 命中签名——相同命中集签名一致；任一字段变化签名即变，
+    /// 保证迭代内刷新仅在命中集真实变化时注入。
+    #[test]
+    fn test_kb_hits_signature_detects_change() {
+        let mk = |id: &str, title: &str| KbHit {
+            source_type: "project".into(),
+            source_id: id.into(),
+            title: title.into(),
+            snippet: "s".into(),
+            project_id: None,
+        };
+        let a = vec![mk("p1", "T1"), mk("p2", "T2")];
+        // 顺序与内容一致 → 签名相同
+        assert_eq!(kb_hits_signature(&a), kb_hits_signature(&a.clone()));
+        // 内容变化（title 改名）→ 签名变化
+        let b = vec![mk("p1", "T1-renamed"), mk("p2", "T2")];
+        assert_ne!(kb_hits_signature(&a), kb_hits_signature(&b));
+        // 命中集增删 → 签名变化
+        let c = vec![mk("p1", "T1")];
+        assert_ne!(kb_hits_signature(&a), kb_hits_signature(&c));
+        // snippet 变化不影响签名（签名仅含 type/id/title，snippet 波动不触发注入）
+        let mut d = a.clone();
+        d[0].snippet = "changed".into();
+        assert_eq!(kb_hits_signature(&a), kb_hits_signature(&d));
+    }
+
+    /// P1：steering inbox push/drain 语义——FIFO 顺序、drain 后清空。
+    #[test]
+    fn test_agent_inbox_push_drain_roundtrip() {
+        let state = test_state();
+        assert!(state.drain_agent_inbox().is_empty());
+        state.push_agent_steer("第一条".into());
+        state.push_agent_steer("第二条".into());
+        // FIFO：按提交顺序返回
+        assert_eq!(state.drain_agent_inbox(), vec!["第一条", "第二条"]);
+        // drain 后收件箱已清空
+        assert!(state.drain_agent_inbox().is_empty());
     }
 
     #[test]

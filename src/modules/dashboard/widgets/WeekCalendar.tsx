@@ -36,9 +36,10 @@ function ymd(d: Date): string {
  * current ISO week. Clicking a task jumps to ProjectsModule.
  */
 export default function WeekCalendar() {
+  const projectDeletedSignal = useAppStore((s) => s.projectDeletedSignal);
   const { data: tasks, loading } = useAsyncData<WeekTaskItem[]>(
     () => getDashboardWeekTasks(),
-    [],
+    [projectDeletedSignal],
     false,
     [],
   );

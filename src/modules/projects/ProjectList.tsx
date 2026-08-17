@@ -7,6 +7,7 @@ import {
   conciergePlan,
   createProjectFromPlan,
 } from '@/services/tauri';
+import { useAppStore } from '@/stores/appStore';
 import { ProgressBar } from '@/components/common';
 import type { Project, HealthScore } from '@/types';
 import { useAsyncData } from '@/hooks/useAsyncData';
@@ -31,6 +32,7 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
     true,
     [],
   );
+  const triggerProjectDeleted = useAppStore((s) => s.triggerProjectDeleted);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
@@ -129,6 +131,7 @@ export default function ProjectList({ onSelectProject, startCreating, onConsumed
     try {
       await deleteProject(id);
       await reload();
+      triggerProjectDeleted();
     } catch (e2) {
       logger.error('[projects] deleteProject failed:', e2);
       setError(`删除失败: ${e2}`);

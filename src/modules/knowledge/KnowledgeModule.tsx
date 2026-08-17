@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import {
-  listKnowledgeNotes,
-  createKnowledgeNote,
-  readKnowledgeNote,
-  updateKnowledgeNote,
-  deleteKnowledgeNote,
-  rebuildKnowledgeIndex,
-  searchKnowledge,
+  kbNoteList,
+  kbNoteCreate,
+  kbNoteRead,
+  kbNoteUpdate,
+  kbNoteDelete,
+  kbNoteRebuildIndex,
+  kbNoteSearch,
 } from '@/services/tauri';
 import type { KnowledgeNoteListItem, KnowledgeSearchHit } from '@/types';
 import { splitFrontmatter, buildNoteBody } from '@/utils/knowledgeMarkdown';
@@ -49,10 +49,10 @@ export default function KnowledgeModule() {
   const loadNotes = useCallback(async () => {
     setLoadingList(true);
     try {
-      const list = await listKnowledgeNotes();
+      const list = await kbNoteList();
       setNotes(list);
     } catch (e) {
-      logger.warn('[knowledge] listKnowledgeNotes failed:', e);
+      logger.warn('[knowledge] kbNoteList failed:', e);
       setNotes([]);
     }
     setLoadingList(false);
@@ -68,11 +68,11 @@ export default function KnowledgeModule() {
       setLoadingNote(true);
       setSearchHits(null);
       try {
-        const content = await readKnowledgeNote(id);
+        const content = await kbNoteRead(id);
         const { fields, body } = splitFrontmatter(content.body);
         setActive({ id, fields, body });
       } catch (e) {
-        logger.error('[knowledge] readKnowledgeNote failed:', e);
+        logger.error('[knowledge] kbNoteRead failed:', e);
         notify(`读取失败：${e}`, 'error');
       }
       setLoadingNote(false);
@@ -80,7 +80,7 @@ export default function KnowledgeModule() {
     [notify],
   );
 
-  /** 搜索：非空 query 走 search_knowledge；清空则回到完整清单。 */
+  /** 搜索：非空 query 走 kb_note_search；清空则回到完整清单。 */
   const runSearch = useCallback(async () => {
     const q = query.trim();
     if (!q) {
@@ -89,10 +89,10 @@ export default function KnowledgeModule() {
     }
     setSearching(true);
     try {
-      const res = await searchKnowledge(q);
+      const res = await kbNoteSearch(q);
       setSearchHits(res.hits);
     } catch (e) {
-      logger.warn('[knowledge] searchKnowledge failed:', e);
+      logger.warn('[knowledge] kbNoteSearch failed:', e);
       setSearchHits([]);
     }
     setSearching(false);
@@ -103,14 +103,14 @@ export default function KnowledgeModule() {
     const title = newTitle.trim();
     if (!title) return;
     try {
-      const created = await createKnowledgeNote(`# ${title}\n\n`);
+      const created = await kbNoteCreate(`# ${title}\n\n`);
       setCreating(false);
       setNewTitle('');
       await loadNotes();
       setActive({ id: created.id, fields: { key: created.id }, body: '' });
       notify('已新建笔记', 'success');
     } catch (e) {
-      logger.error('[knowledge] createKnowledgeNote failed:', e);
+      logger.error('[knowledge] kbNoteCreate failed:', e);
       notify(`新建失败：${e}`, 'error');
     }
   };
@@ -120,12 +120,12 @@ export default function KnowledgeModule() {
     if (!active) return;
     try {
       const full = buildNoteBody(md, active.fields);
-      await updateKnowledgeNote(active.id, full);
+      await kbNoteUpdate(active.id, full);
       notify('已保存', 'success');
       // 刷新列表项的预览（文件名/标题可能随正文首行变化）
       await loadNotes();
     } catch (e) {
-      logger.error('[knowledge] updateKnowledgeNote failed:', e);
+      logger.error('[knowledge] kbNoteUpdate failed:', e);
       notify(`保存失败：${e}`, 'error');
     }
   };
@@ -141,12 +141,12 @@ export default function KnowledgeModule() {
     });
     if (!ok) return;
     try {
-      await deleteKnowledgeNote(active.id);
+      await kbNoteDelete(active.id);
       setActive(null);
       await loadNotes();
       notify('已删除', 'success');
     } catch (e) {
-      logger.error('[knowledge] deleteKnowledgeNote failed:', e);
+      logger.error('[knowledge] kbNoteDelete failed:', e);
       notify(`删除失败：${e}`, 'error');
     }
   };
@@ -154,12 +154,12 @@ export default function KnowledgeModule() {
   /** 重建索引。 */
   const handleRebuild = async () => {
     try {
-      const report = await rebuildKnowledgeIndex();
+      const report = await kbNoteRebuildIndex();
       setRebuildReport(`重建完成：新增 ${report.added}，移除 ${report.removed}`);
       await loadNotes();
       notify('索引已重建', 'success');
     } catch (e) {
-      logger.error('[knowledge] rebuildKnowledgeIndex failed:', e);
+      logger.error('[knowledge] kbNoteRebuildIndex failed:', e);
       setRebuildReport(`重建失败：${e}`);
       notify(`重建失败：${e}`, 'error');
     }

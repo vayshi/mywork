@@ -169,6 +169,15 @@ pub fn delete_project(state: State<AppState>, id: String) -> Result<(), String> 
         e.to_string()
     })?;
     delete_project_impl(&db, &id)?;
+    // 清理 dashboard_cards / countdowns 中残留的 source_project_id 引用（无外键约束，需手动清理）
+    let _ = db.execute(
+        "UPDATE dashboard_cards SET source_project_id='' WHERE source_project_id=?1",
+        rusqlite::params![id],
+    );
+    let _ = db.execute(
+        "UPDATE countdowns SET source_project_id='' WHERE source_project_id=?1",
+        rusqlite::params![id],
+    );
     // 从知识库索引中删除项目（级联删除的 task_subs 也需清理 FTS）
     delete_kb_entry(&db, "project", &id);
     // 清理该项目下所有 task_subs 的 FTS 条目

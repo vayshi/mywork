@@ -2,6 +2,7 @@ use crate::adapter::feishu::FeishuClient;
 use crate::agent::mcp::McpServerManager;
 use flowix_core::memo_file::MemoFile;
 use rusqlite::Connection;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::Notify;
@@ -28,6 +29,15 @@ pub struct AppState {
     /// 与 personal-os.db 完全独立，零冲突、零迁移。写路径短暂持有 std RwLock
     /// 写锁（flowix 内部再走 fs2 跨进程文件锁串行化），命令层不外泄锁。
     pub knowledge: Arc<RwLock<MemoFile>>,
+    /// Agent Loop 取消标志：前端「停止」按钮置 true，循环在检查点
+    /// （每轮迭代顶部 / 每个工具 dispatch 前）感知后优雅退出。
+    /// 检查点式取消：LLM 流式调用本身不可中断，取消在当前调用完成后的
+    /// 最近检查点生效（P0 借鉴 dsh AbortSignal 的桌面级简化）。
+    pub agent_cancel: Arc<AtomicBool>,
+    /// Agent Loop steering 收件箱（P1 借鉴 dsh Inbox 的 next-step 语义简化版）：
+    /// 循环运行中用户提交的补充/纠偏指令在此排队，每轮迭代头部 drain 合并进
+    /// 上下文，实现「不打断执行的中途纠偏」。仅短暂持锁 push/drain。
+    pub agent_inbox: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl AppState {
@@ -49,6 +59,36 @@ impl AppState {
     /// 仅更新内存开关标志；持久化由调用方写 `settings` 表完成。
     pub fn set_sentinel_enabled(&self, on: bool) {
         self.sentinel_enabled.store(on, Ordering::SeqCst);
+    }
+
+    /// 请求取消正在运行的 Agent Loop（前端「停止」按钮调用）。
+    pub fn request_agent_cancel(&self) {
+        self.agent_cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// 清除取消标志（每轮 Agent Loop 启动时调用，避免上一轮的取消污染下一轮）。
+    pub fn clear_agent_cancel(&self) {
+        self.agent_cancel.store(false, Ordering::SeqCst);
+    }
+
+    /// 查询取消标志（循环检查点调用）。
+    pub fn is_agent_cancelled(&self) -> bool {
+        self.agent_cancel.load(Ordering::SeqCst)
+    }
+
+    /// P1：循环运行中推入用户补充指令（steering，非阻塞）。
+    pub fn push_agent_steer(&self, msg: String) {
+        if let Ok(mut inbox) = self.agent_inbox.lock() {
+            inbox.push_back(msg);
+        }
+    }
+
+    /// P1：排空 steering 收件箱（每轮迭代头部调用），返回按提交顺序的指令列表。
+    pub fn drain_agent_inbox(&self) -> Vec<String> {
+        match self.agent_inbox.lock() {
+            Ok(mut inbox) => inbox.drain(..).collect(),
+            Err(_) => Vec::new(),
+        }
     }
 }
 
@@ -171,13 +211,13 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
         CREATE INDEX IF NOT EXISTS idx_skills_category ON skills(category);
         CREATE INDEX IF NOT EXISTS idx_skill_categories_sort ON skill_categories(sort_order);
 
-        -- ── SOPs：Skill 的操作化拆解，支持手工创建与 AI 逆向生成 ──
+        -- ── SOPs：Skill 的操作化拆解，支持手工创建与模板转换生成 ──
         CREATE TABLE IF NOT EXISTS sops (
             id TEXT PRIMARY KEY,
             skill_id TEXT REFERENCES skills(id) ON DELETE SET NULL,
             title TEXT NOT NULL,
             content TEXT DEFAULT '',
-            source TEXT DEFAULT 'manual',  -- manual | ai_decomposed
+            source TEXT DEFAULT 'manual',  -- manual | template
             sort_order INTEGER DEFAULT 0,
             created_at TEXT DEFAULT (datetime('now')),
             updated_at TEXT DEFAULT (datetime('now'))
@@ -413,15 +453,6 @@ pub fn init_database(conn: &Connection) -> Result<(), rusqlite::Error> {
         );
         e
     })?;
-    // ── P1-3 记忆库三表容错迁移 ──
-    log::info!("[db] schema: running migration ensure_memory_schema");
-    ensure_memory_schema(conn).map_err(|e| {
-        log::error!(
-            "[db] init_database failed: error=ensure_memory_schema: {}",
-            e
-        );
-        e
-    })?;
     // ── SOP schema 容错迁移 ──
     log::info!("[db] schema: running migration ensure_sops_schema");
     ensure_sops_schema(conn).map_err(|e| {
@@ -565,13 +596,6 @@ pub fn ensure_dashboard_schema(conn: &Connection) -> Result<(), rusqlite::Error>
         "source_project_id",
         "TEXT DEFAULT ''",
     )?;
-    Ok(())
-}
-
-/// P1-3 记忆库 schema 容错迁移占位。
-/// learnings/decisions/strategy_docs 三表及其索引已在 init_database 中创建，
-/// 此处不再重复 CREATE TABLE（冗余 IO）；保留函数以便后续追加 ALTER TABLE 迁移。
-pub fn ensure_memory_schema(_conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 

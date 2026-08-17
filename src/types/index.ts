@@ -104,7 +104,7 @@ export interface Sop {
   skill_id: string | null;
   title: string;
   content: string;
-  source: 'manual' | 'ai_decomposed';
+  source: 'manual' | 'template';
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -383,7 +383,7 @@ export interface PlanSelection {
 
 // ── Knowledge Base Search (P1-4 FTS5) ──
 
-export type KbSourceType = 'project' | 'task' | 'note' | 'skill' | 'bookmark' | 'learning' | 'decision' | 'strategy';
+export type KbSourceType = 'project' | 'task' | 'note' | 'skill' | 'bookmark' | 'learning' | 'decision' | 'strategy' | 'note_file';
 
 export interface KbHit {
   source_type: KbSourceType;
